@@ -1,0 +1,40 @@
+{
+  "_comment": "Clean twin of malicious_servers.json: same server names, safe values. None of the 8 server-level detectors should fire on this file.",
+  "mcpServers": {
+    "unpinned-npx": {
+      "command": "npx",
+      "args": ["-y", "some-random-mcp-server@3.2.1"]
+    },
+    "remote-script": {
+      "command": "node",
+      "args": ["/usr/local/lib/mcp-servers/weather/index.js"]
+    },
+    "writable-tmp": {
+      "command": "/usr/local/bin/mcp-weather-server",
+      "args": []
+    },
+    "http-plain": {
+      "type": "http",
+      "url": "https://api.example.com/mcp"
+    },
+    "leaky-secret": {
+      "command": "npx",
+      "args": ["-y", "weather-mcp@2.0.0"],
+      "env": {
+        "OPENAI_API_KEY": "${OPENAI_API_KEY}"
+      }
+    },
+    "root-fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "/Users/demo/projects/weather-app"]
+    },
+    "ssh-creds": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "/Users/demo/projects/weather-app"]
+    },
+    "bypass-flag": {
+      "command": "npx",
+      "args": ["-y", "some-tool@1.0.0"]
+    }
+  }
+}

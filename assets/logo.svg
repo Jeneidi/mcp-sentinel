@@ -1,0 +1,15 @@
+<svg width="440" height="96" viewBox="0 0 440 96" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="mcp-sentinel">
+  <!-- shield -->
+  <path d="M48 14 L78 24 V50 C78 68 65 79 48 86 C31 79 18 68 18 50 V24 Z"
+        fill="#1d4ed8"/>
+  <!-- radar ping (scanning/monitoring motif) -->
+  <circle cx="48" cy="52" r="15" fill="none" stroke="#ffffff" stroke-width="2" opacity="0.45"/>
+  <circle cx="48" cy="52" r="9" fill="none" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>
+  <circle cx="48" cy="52" r="3.5" fill="#ffffff"/>
+  <!-- wordmark -->
+  <text x="100" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+        font-size="38" font-weight="700" letter-spacing="-1" fill="#0f172a">mcp-sentinel</text>
+  <!-- tagline -->
+  <text x="102" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+        font-size="13" font-weight="400" letter-spacing="0.1" fill="#64748b">audits MCP servers before you trust them</text>
+</svg>

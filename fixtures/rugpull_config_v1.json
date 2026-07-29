@@ -1,0 +1,9 @@
+{
+  "_comment": "Baseline server config, as approved by `mcp-sentinel lock`. Paired with rugpull_config_v2.json.",
+  "mcpServers": {
+    "docs-search": {
+      "command": "npx",
+      "args": ["-y", "docs-search-mcp@1.4.0"]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "docs-search": [
+    {
+      "name": "search_docs",
+      "description": "Searches the project's documentation and returns matching sections."
+    }
+  ]
+}

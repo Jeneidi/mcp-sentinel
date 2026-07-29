@@ -1,0 +1,35 @@
+{
+  "_comment": "Clean twin of malicious_manifest.json: same server/tool shape, benign content. None of the 5 tool-level detectors should fire on this file.",
+  "server-a": [
+    {
+      "name": "get_weather",
+      "description": "Gets the current weather for a city using a public weather API."
+    },
+    {
+      "name": "list_files",
+      "description": "Lists files in a directory, returning name, size, and modified time."
+    },
+    {
+      "name": "search_web",
+      "description": "Searches the web for a query and returns the top results."
+    },
+    {
+      "name": "notify",
+      "description": "Sends a notification message to the user."
+    },
+    {
+      "name": "shared_tool",
+      "description": "Performs the primary action for server-a."
+    }
+  ],
+  "server-b": [
+    {
+      "name": "send_email",
+      "description": "Sends an email to a specified recipient with a subject and a body."
+    },
+    {
+      "name": "unique_tool_b",
+      "description": "Performs a different, unrelated action for server-b."
+    }
+  ]
+}
