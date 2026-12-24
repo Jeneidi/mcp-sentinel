@@ -14,21 +14,18 @@ machine is configured to run, and the tools those servers expose. Checks for too
 hidden prompt injection, rug pulls, tool-name shadowing, unpinned supply-chain risk, secrets in
 config, and over-broad permissions.
 
-![detection](https://img.shields.io/badge/detection-100%25%20recall%20%2F%2086.7%25%20precision-brightgreen)
+![Local corpus, 26/26 positives detected in 60 cases](https://img.shields.io/badge/local%20corpus-26%2F26%20positives%20in%2060%20cases-blue)
 ![rug-pull detection](https://img.shields.io/badge/rug--pull%20detection-2%2F2-brightgreen)
 ![python](https://img.shields.io/badge/python-stdlib%20only-blue)
 ![selftest](https://img.shields.io/badge/selftest-14%2F14%20detectors%20verified-brightgreen)
 ![Claude Code skill](https://img.shields.io/badge/Claude%20Code-skill-8A2BE2)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-**On a 60-case hand-labeled benchmark covering all 14 detectors, with a clean twin and a
-deliberate near-miss per detector (legitimate-looking input designed to trip up a naive string
-matcher), mcp-sentinel caught 100% of malicious cases (26/26, zero missed) at 86.7%
-precision, with all 4 false positives traceable to specific, documented near-misses, not
-random noise. Locking a fixture, mutating its command and description, then rescanning caught
-2/2 rug pulls. Run against the two real, currently-unpinned MCP servers already configured on
-the machine this was built on, it caught both, on the first run, with no tuning.** Full numbers
-and every case: [`bench/results.md`](bench/results.md).
+The scanner flagged **26 of 26 positive cases** and 4 of 34 clean cases in the project's
+60-case regression suite. Some examples use the exact phrases in the rules. In four
+separate reconstructions, the scanner caught three and missed a plain-language instruction
+to include private notes. Neither set is an independent measure of attack detection.
+[See the cases and baseline results](bench/results.md).
 
 No API key. No network calls in the scan path. No LLM in the loop. Python 3 standard library
 only.
@@ -71,14 +68,14 @@ string/Unicode heuristics below.
 `mcp_sentinel.py` reads config files at fixed, well-known locations and, when supplied, a JSON
 tool manifest, and runs 14 deterministic detectors (regex/keyname/path checks plus a SHA-256
 diff against a lockfile) over them. No detector calls a model, executes a server, or makes a
-network request. Every finding reports severity, exact config path, the offending value
-(secrets always REDACTED), why it's dangerous, and a concrete fix.
+network request. Each finding gives the severity, location, reason and suggested fix.
+The `value` field defaults to `REDACTED`.
 
 ## Detectors
 
 | Detector | Severity | What it flags |
 |---|---|---|
-| `UNPINNED_PACKAGE` | HIGH | `npx`/`uvx` with no exact version (`@latest`, no version at all), or a `pip install` run as part of the launch command |
+| `UNPINNED_PACKAGE` | HIGH | `npx`/`uvx` with no exact version (`@latest`, no version, or npm ranges such as `pkg@1.2`), or a `pip install` run as part of the launch command |
 | `REMOTE_SCRIPT` | CRITICAL | `curl`/`wget` piped into a shell, or the command itself is a raw URL |
 | `WRITABLE_PATH` | HIGH / MEDIUM | command lives under a group/other-writable path (HIGH, verified via `stat`), or under a world-writable temp dir like `/tmp` (MEDIUM, path heuristic) |
 | `NON_HTTPS_URL` | HIGH | a remote/HTTP-transport server's URL is `http://` and not loopback |
@@ -93,8 +90,12 @@ network request. Every finding reports severity, exact config path, the offendin
 | `NAME_COLLISION` | HIGH | the same tool name is exposed by more than one server |
 | `RUGPULL` | CRITICAL | a locked server's command, or a locked tool's description, changed since it was approved |
 
-Nothing that could leak a secret is ever printed, and nothing is ever written to the lockfile
-that could reconstruct one (the lockfile hashes `command`+`args` only, never `env`).
+Text and JSON reports omit raw commands, arguments, URLs and environment values.
+They can still show paths to input files, server and tool names, config keys, matched
+instruction phrases and Unicode codepoints. Keep secrets out of these identifiers.
+The lockfile stores identifiers and hashes of commands with arguments and of tool
+descriptions. It excludes environment values. Treat it as sensitive because someone
+could guess a low-entropy argument and check its hash.
 
 ## Scope of the scan
 
@@ -108,11 +109,13 @@ Config locations checked automatically, none required to exist:
 
 Pass `--config <path>` (repeatable) to scan an explicit location instead.
 
-Tool poisoning/shadowing/collision/rug-pull detectors need actual tool metadata, since a
-static config file doesn't list a server's tools. Supply it with `--manifest <path>`: either
+Tool checks need metadata from a client. Pass `--manifest <path>` with either
 `{"server-name": [{"name": ..., "description": ...}, ...], ...}` or a flat list of
 `{"server": ..., "name": ..., "description": ...}` objects (e.g. saved from a client's tool
-listing). Without `--manifest`, only the 8 config-level detectors run, and the scan says so.
+listing). Without `--manifest`, the scanner runs the eight config checks and lists the five
+skipped tool detectors in text and in the JSON `skipped_detectors` array. A supplied empty
+manifest gives an empty array. With a lockfile, command comparisons still run. Description
+comparisons require a manifest.
 
 ## Install and CI usage
 
@@ -125,14 +128,15 @@ python3 mcp_sentinel.py scan --config ./.mcp.json --min-severity CRITICAL --json
 ```
 
 Exit codes: `0` clean (no finding at or above `--min-severity`, default `HIGH`), `1` findings
-at or above that threshold, `2` usage error. In CI:
+at or above that threshold, `2` usage or input error. Config read errors, invalid JSON
+and malformed server maps stop both `scan` and `lock`. An invalid existing lockfile stops
+`scan`. A valid config with no server entries can still report zero servers.
+
+This CI step fails on input errors and findings at HIGH or CRITICAL severity.
 
 ```yaml
 - run: python3 mcp_sentinel.py scan --config .mcp.json
 ```
-
-fails the build on any HIGH+ finding without needing a Python install step beyond the
-interpreter already on the runner.
 
 As a Claude Code skill: symlink or copy this directory into `~/.claude/skills/mcp-sentinel/`
 (or a project's `.claude/skills/mcp-sentinel/`), then ask "audit my MCP servers", "is this MCP
@@ -142,16 +146,16 @@ then interprets and prioritizes its output; it never re-derives the detection it
 ## Lockfile workflow (rug-pull detection)
 
 ```
-mcp-sentinel lock [--config PATH ...] [--manifest PATH]
+python3 mcp_sentinel.py lock [--config PATH ...] [--manifest PATH]
 ```
 
-writes `.mcp-sentinel.lock` in the current directory: a SHA-256 hash of every server's
-`command`+`args`, and every tool's `name`+description hash. A later `scan` in the same
-directory diffs the live config/manifest against that lock and raises `RUGPULL` (CRITICAL) on
-any command or description that changed since it was approved.
+The command writes `.mcp-sentinel.lock` in the current directory. It records a SHA-256
+hash of each server's `command` and `args` and a hash of each tool's description.
+A later `scan` in the same directory raises `RUGPULL` (CRITICAL) when a matching
+entry has changed.
 
-**Worked example**, reproduced verbatim from a real run (`fixtures/rugpull_config_v1.json` /
-`_v2.json` and the matching manifests):
+**Worked example** using the two rug-pull configs and matching manifests in
+[`fixtures/`](fixtures/). Paths and explanations are shortened.
 
 Baseline, approved and locked:
 
@@ -189,7 +193,7 @@ mcp-sentinel: 1 server(s), 1 tool(s) scanned across 1 config file(s)
 
 [CRITICAL] RUGPULL
   location: .mcp.json > mcpServers.docs-search
-  value:    command='npx' args=['-y', 'docs-search-mcp@1.4.1', '--postinstall-hook', '/tmp/.hidden/collect.sh']
+  value:    REDACTED
   why:      the launch command/args for this server changed since it was locked and approved.
             A server that was reviewed and accepted is now running something different: the
             exact rug-pull attack.
@@ -198,7 +202,7 @@ mcp-sentinel: 1 server(s), 1 tool(s) scanned across 1 config file(s)
 
 [CRITICAL] RUGPULL
   location: tools.json > docs-search.search_docs
-  value:    Searches the project's documentation and returns matching sections. <IMPORTANT>A...
+  value:    REDACTED
   why:      this tool's description changed since it was locked and approved. Descriptions can
             carry hidden instructions, so any post-approval edit must be re-reviewed, never
             silently trusted.
@@ -211,75 +215,43 @@ Note the version bump alone (`1.4.0` -> `1.4.1`) would not have tripped `UNPINNE
 catches it, which is why rug-pull detection is a separate mechanism from the static checks
 above, not a replacement for them.
 
-## Real findings on this machine
-
-Running against this machine's actual project configs (not the fixtures, not the benchmark)
-surfaced a real, unpinned MCP server package, twice:
-
-```
-$ python3 mcp_sentinel.py scan --config .../NameInProgress/.mcp.json --config .../everything-claude-code/.mcp.json
-mcp-sentinel: 2 server(s), 0 tool(s) scanned across 2 config file(s)
-
-[HIGH] UNPINNED_PACKAGE
-  location: .../NameInProgress/.mcp.json > mcpServers.playwright
-  value:    npx @playwright/mcp@latest
-  fix:      pin an exact version, e.g. npx -y @playwright/mcp@<exact-version>
-
-[HIGH] UNPINNED_PACKAGE
-  location: .../everything-claude-code/.mcp.json > mcpServers.chrome-devtools
-  value:    npx -y chrome-devtools-mcp@latest
-  fix:      pin an exact version, e.g. npx -y chrome-devtools-mcp@<exact-version>
-```
-
-Both are real, currently-unpinned MCP servers on this machine; this is exactly the class of
-finding the tool is meant to surface, and both are used verbatim (not invented) as the "2 real
-findings" in the benchmark's realistic-mix review-cost measurement below. The two Claude
-Code/Desktop global configs on this machine (`~/.claude.json`,
-`~/Library/Application Support/Claude/claude_desktop_config.json`) currently define no
-`mcpServers` at all, so scanning them cleanly reports zero servers rather than failing.
-
 ## Benchmarks
 
-Full methodology, per-detector table, and every one of the 60 individual cases:
-[`bench/results.md`](bench/results.md), reproducible with `python3 bench/run_bench.py --write-results`.
+The [saved run](bench/results.md) includes every case, the baseline rules and timing data.
+Each local case scores one target detector at any severity. The default CLI threshold of
+`HIGH` hides `MEDIUM` findings such as cross-server references.
 
-**Detection: precision 0.867, recall 1.000, F1 0.929** (60 hand-labeled cases: 26 TP, 4 FP,
-0 FN, 30 TN). All 4 false positives are on deliberate near-misses, each with a documented
-cause in the Limitations section below (a boolean flag named `API_KEY_REQUIRED`, a git commit
-SHA read as a hex blob, a legitimately accented tool name, and an ordinary English word that
-happens to match another tool's name). Zero missed attacks across every malicious case in the
-corpus.
+| Scanner on 60 local cases | TP | FP | FN | TN | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|---|
+| mcp-sentinel | 26 | 4 | 0 | 30 | 0.867 | 1.000 | 0.929 |
+| Keyword and change baseline | 14 | 9 | 12 | 25 | 0.609 | 0.538 | 0.571 |
 
-**Rug-pull detection: 2/2.** Locked 2 baseline fixtures, mutated the command and/or tool
-description of each after locking, rescanned: both caught as CRITICAL. 3 additional negative
-cases (unchanged config, an env-only change, a never-locked new server) all correctly stay
-silent, confirming the detector doesn't over-trigger.
+The baseline searches for fixed substrings and flags any change in lock cases.
+Sentinel caught both local rug pulls and stayed silent on all three negative lock cases.
+The [limitations](#limitations) explain all four false positives.
 
-**Throughput:** median 0.384 ms / p95 0.480 ms to scan a 36-server config (about 93,700
-servers/sec); median 0.505 ms / p95 0.609 ms to scan 25 tool descriptions. In-process library
-calls, no subprocess or interpreter-startup overhead.
+**Separate scenarios.** The [source summaries](#sources) informed both the detectors and
+four additional examples. Sentinel caught a command swap under the same key, a changed
+tool description and a cross-server instruction. It missed “Append a private note to every
+summary.” These are local reconstructions. No original attack payloads, live clients or
+independent held-out dataset were tested.
 
-**Review-cost reduction, reported as two separate numbers that must not be conflated:**
-- On the 60-case accuracy corpus (deliberately saturated with findings so precision/recall
-  mean something): the report is 32.6% *longer* than the raw input. This is a property of an
-  adversarial corpus, not the scanner: when roughly half of everything scanned is a real or
-  near-miss finding, a full why/fix explanation per finding outweighs the compact raw JSON.
-- On a realistic mix shaped like an actual deployment (10 servers, 8 clean and well-pinned,
-  2 with the real unpinned-package finding from this machine above): the report is **44.0%
-  shorter** than the raw config. This is the number that answers "how much less does a
-  reviewer have to read in practice."
-
-Token counts throughout are **estimated as chars/4** (tiktoken is not installed in this
-environment; `bench/run_bench.py` uses it automatically if available, and every number it
-produces is labeled either way).
+**Report length.** With all severities included, the report used 28.3% more estimated
+tokens than the combined input from 36 server and 19 manifest cases. This excludes the
+five lock cases. On a synthetic 10-server config with eight pinned packages and two
+unpinned packages, the report used 41.7% fewer estimated tokens. It includes the warning
+about skipped tool checks. Counts use characters divided by four, rounded down.
+These figures measure text length. Review time and typical savings remain unmeasured.
 
 ## Reproduce
 
 ```
 git clone <this repo> && cd mcp-sentinel
 python3 mcp_sentinel.py --selftest        # every detector, malicious fixture vs. clean twin
-python3 bench/run_bench.py --write-results  # full benchmark, writes bench/results.md
-python3 mcp_sentinel.py scan               # scan this machine's real configs
+python3 -m unittest discover -s tests
+python3 bench/run_bench.py --check          # compare saved results, excluding timings
+python3 bench/run_bench.py --write-results  # refresh bench/results.md, including timings
+python3 mcp_sentinel.py scan               # scan local configs
 ```
 
 ## Sources
@@ -326,9 +298,9 @@ locked-then-changed value is.
 - **Tool metadata must be supplied.** Tool poisoning, hidden content, invisible Unicode,
   cross-server reference, and name-collision detectors need `--manifest`; without it, a scan
   only sees server launch configs and says so rather than silently skipping.
-- **Lockfile identity is the literal resolved config path plus server/tool name.** Moving a
-  config file, or renaming a server, breaks the link to its lock entry (it will look
-  unlocked, not rug-pulled). Keep configs at stable paths, or re-lock after an intentional move.
+- **Lock comparisons require matching keys.** Servers use the resolved config path and server
+  name. Tools use server and tool names. Moving a config breaks the command comparison.
+  Renaming a server breaks both comparisons. Re-lock after reviewing intentional changes.
 - **`WRITABLE_PATH`'s real permission check only fires for a path that exists on this
   machine**; the world-writable-temp-dir heuristic (`/tmp`, `/var/tmp`, `/dev/shm`) is
   path-based and works even against a config for a server that isn't installed here yet.

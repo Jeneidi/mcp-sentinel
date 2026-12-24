@@ -17,6 +17,7 @@ re-implementing the checks.
    This checks the standard config locations (`~/.claude.json`, the project's `.mcp.json`,
    Claude Desktop's config, `.vscode/mcp.json`) automatically. If the user mentions a specific
    config file, pass it explicitly: `python3 mcp_sentinel.py scan --config <path>`.
+   Exit code 2 means the scan failed. Report the input or usage error and stop.
 
 2. If the user has a tool listing available (a manifest file, or output from listing an MCP
    server's tools), pass it with `--manifest <path>` so the tool-poisoning, hidden-content,
@@ -24,9 +25,10 @@ re-implementing the checks.
    manifest is available, say plainly that those five detectors were skipped and why (no live
    tool listing was supplied), don't imply full coverage.
 
-3. Read every finding: severity, exact config path, the offending value (already redacted for
-   secrets, never re-print or reconstruct a redacted secret), why it's dangerous, and the
-   suggested fix. Do not soften a CRITICAL/HIGH finding to make the report friendlier.
+3. Read the severity, location, reason and suggested fix for each finding.
+   Reports omit raw commands, arguments, URLs and environment values. Keep them private.
+   Paths, names and config keys are still visible. Never reconstruct redacted values.
+   Keep the original severity.
 
 4. Prioritize for the user: CRITICAL first, then HIGH, then MEDIUM/LOW. Group findings by
    server so the user can act per-server rather than finding-by-finding.
@@ -42,8 +44,9 @@ re-implementing the checks.
 
 7. If `mcp-sentinel scan` reports a RUGPULL finding, treat it as more urgent than a fresh
    finding: the user (or a previous agent) already reviewed and approved this server or tool,
-   and something changed since then without re-approval. Show exactly what changed (the old
-   vs. new command or description) before proposing any action.
+   and something changed since then. Identify the changed command or tool by location.
+   The lockfile stores hashes. An exact diff requires a separate approved copy.
+   Keep command arguments and secrets out of the response.
 
 ## What this does not do
 

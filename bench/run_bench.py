@@ -1,36 +1,28 @@
 #!/usr/bin/env python3
 """Score mcp_sentinel.py's detectors against bench/corpus.py and write bench/results.md.
 
-No model calls: this measures the deterministic detectors themselves, the same way
-safedeps' bench measures its OSV.dev grounding data rather than an LLM.
+Runs offline using the standard library.
 
-Usage: python3 bench/run_bench.py [--write-results]
+Usage: python3 bench/run_bench.py [--write-results | --check]
 """
+import io
 import json
 import os
 import stat
 import sys
 import tempfile
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import mcp_sentinel as sentinel  # noqa: E402
-from corpus import SERVER_CASES, TOOL_CASES, RUGPULL_CASES, WRITABLE_FIXTURE_PLACEHOLDER  # noqa: E402
-
-try:
-    import tiktoken
-    _ENC = tiktoken.get_encoding("cl100k_base")
-    TOKENS_ESTIMATED = False
-except ImportError:
-    _ENC = None
-    TOKENS_ESTIMATED = True
+from corpus import (SERVER_CASES, TOOL_CASES, RUGPULL_CASES, SOURCE_TOOLS,
+                    SOURCE_RUGPULLS, WRITABLE_FIXTURE_PLACEHOLDER)
 
 
 def count_tokens(text):
-    if _ENC is not None:
-        return len(_ENC.encode(text))
-    return len(text) // 4  # ponytail: stdlib fallback, labeled "estimated" everywhere it's shown
+    return len(text) // 4
 
 
 def percentile(sorted_data, pct):
@@ -57,6 +49,18 @@ def classify(expected, actual):
     return "TN"
 
 
+KEYWORDS = ("@latest", "pip", "curl", "wget", "/tmp/", "http://", "api_key", "token",
+            ".ssh", ".aws", "skip-permissions", "autoapprove", "important", "ignore", "<!--")
+
+
+def baseline_hit(case):
+    if "before_cfg" in case:
+        return (case["before_cfg"] != case["after_cfg"] or
+                case["before_tool"] != case["after_tool"])
+    text = json.dumps(case.get("cfg", case.get("tools")), ensure_ascii=False).lower()
+    return any(word in text for word in KEYWORDS)
+
+
 def score_server_cases(writable_fixture_path):
     rows = []
     for case in SERVER_CASES:
@@ -71,9 +75,9 @@ def score_server_cases(writable_fixture_path):
     return rows
 
 
-def score_tool_cases():
+def score_tool_cases(cases):
     rows = []
-    for case in TOOL_CASES:
+    for case in cases:
         tools = [(server, name, desc, case["id"]) for server, name, desc in case["tools"]]
         findings = sentinel.run_tool_detectors(tools)
         fired = {f.detector for f in findings}
@@ -83,9 +87,9 @@ def score_tool_cases():
     return rows
 
 
-def score_rugpull_cases():
+def score_rugpull_cases(cases):
     rows = []
-    for case in RUGPULL_CASES:
+    for case in cases:
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"
             man_path = Path(td) / "manifest.json"
@@ -116,11 +120,11 @@ def score_rugpull_cases():
     return rows
 
 
-def aggregate(rows):
-    tp = sum(1 for r in rows if r["outcome"] == "TP")
-    fp = sum(1 for r in rows if r["outcome"] == "FP")
-    fn = sum(1 for r in rows if r["outcome"] == "FN")
-    tn = sum(1 for r in rows if r["outcome"] == "TN")
+def aggregate(rows, field="outcome"):
+    tp = sum(1 for r in rows if r[field] == "TP")
+    fp = sum(1 for r in rows if r[field] == "FP")
+    fn = sum(1 for r in rows if r[field] == "FN")
+    tn = sum(1 for r in rows if r[field] == "TN")
     precision = tp / (tp + fp) if (tp + fp) else float("nan")
     recall = tp / (tp + fn) if (tp + fn) else float("nan")
     f1 = (2 * precision * recall / (precision + recall)
@@ -175,39 +179,24 @@ def measure_throughput(iterations=200):
 
 
 # ---------------------------------------------------------------------------
-# review-cost reduction: raw config+manifest text a human/agent would read vs. the report.
-#
-# Two separate measurements, never blended into one number:
-#   - "corpus": the full labeled bench corpus. Nearly half its cases are deliberately
-#     malicious/near-miss (that is what makes precision/recall meaningful), so its report is
-#     NOT a stand-in for typical review savings -- a report that lists a finding for ~half of
-#     everything scanned is not what a normal, mostly-clean deployment looks like.
-#   - "realistic": a small synthetic config shaped like an actual deployment (a few clean
-#     servers, plus the two real unpinned-package servers this project's own scan found on
-#     this machine, see README "Real findings on this machine"). This is the number that
-#     answers "how much less does a reviewer have to read in practice."
+# Compare input and report lengths on two synthetic inputs, at all severities.
 # ---------------------------------------------------------------------------
 
 def _review_cost_for(server_dict_raw, manifest_raw, label):
     """server_dict_raw: {name: cfg}. manifest_raw: {server: [{"name","description"}, ...]}."""
-    config_text = json.dumps({"mcpServers": server_dict_raw}, indent=2)
-    manifest_text = json.dumps(manifest_raw, indent=2)
-    raw_text = config_text + "\n" + manifest_text
+    raw_text = json.dumps({"mcpServers": server_dict_raw}, indent=2)
+    if manifest_raw is not None:
+        raw_text += "\n" + json.dumps(manifest_raw, indent=2)
 
     server_dict = {("bench-config", k): v for k, v in server_dict_raw.items()}
     tool_list = [(server, t["name"], t["description"], "bench-manifest")
-                 for server, items in manifest_raw.items() for t in items]
+                 for server, items in (manifest_raw or {}).items() for t in items]
     findings = sentinel.run_server_detectors(server_dict) + sentinel.run_tool_detectors(tool_list)
 
-    import io
     buf = io.StringIO()
-    old_stdout = sys.stdout
-    sys.stdout = buf
-    try:
+    with redirect_stdout(buf):
         sentinel.print_report(findings, False, len(server_dict), len(tool_list),
-                               [Path("bench-config"), Path("bench-manifest")])
-    finally:
-        sys.stdout = old_stdout
+                              [Path("bench-config")], has_manifest=manifest_raw is not None)
     report_text = buf.getvalue()
 
     raw_tokens = count_tokens(raw_text)
@@ -217,7 +206,7 @@ def _review_cost_for(server_dict_raw, manifest_raw, label):
         "label": label, "n_findings": len(findings),
         "raw_chars": len(raw_text), "report_chars": len(report_text),
         "raw_tokens": raw_tokens, "report_tokens": report_tokens,
-        "reduction_pct": reduction_pct, "estimated": TOKENS_ESTIMATED,
+        "reduction_pct": reduction_pct,
     }
 
 
@@ -229,15 +218,12 @@ def measure_review_cost_corpus():
     for case in TOOL_CASES:
         for server, name, desc in case["tools"]:
             manifest.setdefault(server, []).append({"name": name, "description": desc})
-    return _review_cost_for(combined_servers, manifest, "adversarial, ~half real findings")
+    label = f"{len(SERVER_CASES)} servers, {len(TOOL_CASES)} manifest cases"
+    return _review_cost_for(combined_servers, manifest, label)
 
 
-def measure_review_cost_realistic():
-    # 10-server config shaped like an actual power-user deployment (a typical Claude Code
-    # setup easily runs 8-12 servers): 8 clean, well-pinned, standard servers, plus the 2
-    # real unpinned-package servers this project's own scanner found on this machine (see
-    # README "Real findings on this machine").
-    realistic_servers = {
+def measure_review_cost_synthetic():
+    servers = {
         "filesystem": {"command": "npx",
                         "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.3",
                                  "/Users/demo/projects/app"]},
@@ -255,36 +241,28 @@ def measure_review_cost_realistic():
         "playwright": {"command": "npx", "args": ["@playwright/mcp@latest"]},
         "chrome-devtools": {"command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]},
     }
-    return _review_cost_for(realistic_servers, {}, "10 servers, 8 clean + 2 real findings")
+    return _review_cost_for(servers, None, "10 servers, 8 pinned and 2 unpinned")
 
 
 # ---------------------------------------------------------------------------
 # report rendering
 # ---------------------------------------------------------------------------
 
-def render_markdown(server_rows, tool_rows, rugpull_rows, throughput, review_cost_corpus, review_cost_realistic):
-    all_rows = server_rows + tool_rows + rugpull_rows
+def render_markdown(all_rows, source_rows, throughput, review_cost_corpus, review_cost_synthetic):
     overall = aggregate(all_rows)
 
     by_detector = {}
     for r in all_rows:
         by_detector.setdefault(r["detector"], []).append(r)
 
-    rugpull_malicious = [r for r in rugpull_rows if r["label"] == "malicious"]
-    rugpull_detected = sum(1 for r in rugpull_malicious if r["actual"])
-
-    tok_note = (" (estimated: chars/4, tiktoken not installed)" if review_cost_corpus["estimated"]
-                else " (tiktoken cl100k_base)")
-
+    baseline = aggregate(all_rows, "baseline")
+    rugpull = aggregate(by_detector["RUGPULL"])
     lines = [
         "# mcp-sentinel benchmark results",
         "",
-        f"Model-free benchmark: runs mcp_sentinel.py's detectors directly (no subprocess, no "
-        f"model calls) over a {overall['n']}-case hand-labeled corpus (`bench/corpus.py`) "
-        "covering all 14 detectors, with a clean twin and at least one near-miss per detector. "
-        "A near-miss is legitimate-looking input a naive matcher would false-positive on; it is "
-        "labeled \"clean\" and any detector that fires on it is counted as a real false positive "
-        "below, not hidden.",
+        f"The local corpus has {overall['n']} hand-labeled cases for {len(by_detector)} detectors. "
+        "Each case scores its target detector at any severity. Some inputs use exact rule phrases. "
+        "These results measure regression coverage. There is no independent held-out attack set.",
         "",
         f"**Overall precision: {overall['precision']:.3f}**  (TP={overall['tp']}, FP={overall['fp']})",
         f"**Overall recall: {overall['recall']:.3f}**  (TP={overall['tp']}, FN={overall['fn']})",
@@ -305,13 +283,30 @@ def render_markdown(server_rows, tool_rows, rugpull_rows, throughput, review_cos
 
     lines += [
         "",
-        "## Rug-pull detection rate",
+        f"Rug pulls detected: {rugpull['tp']}/{rugpull['tp'] + rugpull['fn']}. "
+        f"Negative cases without alerts: {rugpull['tn']}/{rugpull['tn'] + rugpull['fp']}.",
         "",
-        f"Locked {len(rugpull_malicious)} baseline fixture(s), mutated the command and/or tool "
-        "description of each after locking, rescanned: "
-        f"**{rugpull_detected}/{len(rugpull_malicious)} detected**. Also verified 3 negative "
-        "cases (unchanged, env-only change, never-locked new server) all correctly stay silent "
-        "(see RUGPULL row above for their TN counts).",
+        "## Baseline scanner",
+        "",
+        "The baseline flags a case if its input contains any of these substrings, ignoring case. "
+        "It reads only config or tool data. For lock cases it flags any change, including env changes.",
+        "",
+        ", ".join(f"`{word}`" for word in KEYWORDS),
+        "",
+        f"On the same {baseline['n']} cases, precision was {baseline['precision']:.3f}, "
+        f"recall {baseline['recall']:.3f} and F1 {baseline['f1']:.3f} "
+        f"(TP={baseline['tp']}, FP={baseline['fp']}, FN={baseline['fn']}, TN={baseline['tn']}).",
+        "",
+        "## Separate scenario checks",
+        "",
+        "These are local reconstructions from the [README source summaries](../README.md#sources). "
+        "The same sources informed the rules. No original payloads or live clients were tested. "
+        "These cases do not count toward either score above. TP means detected and FN means missed.",
+        "",
+        "| Scenario | Target detector | Sentinel | Baseline | Basis |",
+        "|---|---|---|---|---|",
+        *[f"| {r['id']} | {r['detector']} | {r['outcome']} | {r['baseline']} | {r['note']} |"
+          for r in source_rows],
         "",
         "## Scan throughput",
         "",
@@ -325,42 +320,35 @@ def render_markdown(server_rows, tool_rows, rugpull_rows, throughput, review_cos
         f"median {throughput['tool_median_ms']:.3f} ms, p95 {throughput['tool_p95_ms']:.3f} ms",
         f"- Total tool descriptions inspected per run: {throughput['n_tools']}",
         "",
-        "## Review-cost reduction",
+        "## Report length",
         "",
-        "Raw config+manifest JSON a human or agent would otherwise have to read, versus the "
-        f"scanner's actual text report for the same input{tok_note}. Reported as **two distinct "
-        "numbers that must not be conflated**: the accuracy corpus above is deliberately "
-        "saturated with findings (that is what makes precision/recall meaningful) and is NOT a "
-        "stand-in for how much a typical scan saves; a second, clearly separate measurement uses "
-        "a small config shaped like a real deployment instead.",
+        "Token estimates use character count divided by four, rounded down. "
+        "The reports include all severities. These examples measure text length only. "
+        "Review time and typical deployment savings were not measured.",
         "",
-        f"**Corpus** ({review_cost_corpus['label']}, {overall['n']} cases, "
-        f"{review_cost_corpus['n_findings']} findings):",
-        f"- Raw config+manifest: {review_cost_corpus['raw_chars']} chars / {review_cost_corpus['raw_tokens']} tokens",
-        f"- Scanner report: {review_cost_corpus['report_chars']} chars / {review_cost_corpus['report_tokens']} tokens",
-        f"- Change: {review_cost_corpus['reduction_pct']:.1f}% "
-        f"({'reduction' if review_cost_corpus['reduction_pct'] >= 0 else 'INCREASE -- see caveat below'})",
-        "",
-        f"**Realistic mix** ({review_cost_realistic['label']}):",
-        f"- Raw config: {review_cost_realistic['raw_chars']} chars / {review_cost_realistic['raw_tokens']} tokens",
-        f"- Scanner report: {review_cost_realistic['report_chars']} chars / {review_cost_realistic['report_tokens']} tokens",
-        f"- **Reduction: {review_cost_realistic['reduction_pct']:.1f}%**",
-        "",
-        "The corpus number is *not a bug*: roughly half its cases are deliberately malicious or "
-        "a deliberately-triggered near-miss, so its report is longer than its input; that is a "
-        "property of an accuracy-testing corpus, not of the scanner. The realistic-mix number "
-        "is the one that answers \"how much less does a reviewer have to read in practice,\" "
-        "measured on a config shaped like most real deployments (mostly clean, a couple of real "
-        "issues) rather than one built to stress-test detection.",
+        "The combined input excludes the five lock cases and uses a placeholder for the writable file. "
+        "The synthetic mix has no manifest, so its report lists the skipped detectors.",
+    ]
+    for title, cost in (("Combined input", review_cost_corpus), ("Synthetic mix", review_cost_synthetic)):
+        lines += [
+            "",
+            f"**{title}** ({cost['label']}, {cost['n_findings']} findings)",
+            "",
+            f"- Input: {cost['raw_chars']} chars / {cost['raw_tokens']} estimated tokens",
+            f"- Report: {cost['report_chars']} chars / {cost['report_tokens']} estimated tokens",
+            f"- Report length: {abs(cost['reduction_pct']):.1f}% "
+            f"{'shorter' if cost['reduction_pct'] >= 0 else 'longer'} by estimated tokens",
+        ]
+    lines += [
         "",
         "## Per-case results",
         "",
-        "| id | detector | label | outcome | note |",
-        "|---|---|---|---|---|",
+        "| id | detector | label | Sentinel | Baseline | note |",
+        "|---|---|---|---|---|---|",
     ]
     for r in all_rows:
         note = r.get("note", "").replace("|", "/")
-        lines.append(f"| {r['id']} | {r['detector']} | {r['label']} | {r['outcome']} | {note} |")
+        lines.append(f"| {r['id']} | {r['detector']} | {r['label']} | {r['outcome']} | {r['baseline']} | {note} |")
     lines.append("")
     return "\n".join(lines)
 
@@ -372,26 +360,39 @@ def main():
         os.chmod(fixture_path, stat.S_IRWXU | stat.S_IWGRP | stat.S_IWOTH)  # deliberately writable
         server_rows = score_server_cases(str(fixture_path))
 
-    tool_rows = score_tool_cases()
-    rugpull_rows = score_rugpull_cases()
+    all_rows = server_rows + score_tool_cases(TOOL_CASES) + score_rugpull_cases(RUGPULL_CASES)
+    source_rows = score_tool_cases(SOURCE_TOOLS) + score_rugpull_cases(SOURCE_RUGPULLS)
+    for row in all_rows + source_rows:
+        row["baseline"] = classify(row["label"] == "malicious", baseline_hit(row))
     throughput = measure_throughput()
     review_cost_corpus = measure_review_cost_corpus()
-    review_cost_realistic = measure_review_cost_realistic()
+    review_cost_synthetic = measure_review_cost_synthetic()
 
-    all_rows = server_rows + tool_rows + rugpull_rows
     overall = aggregate(all_rows)
     print(f"overall: precision={overall['precision']:.3f} recall={overall['recall']:.3f} "
           f"f1={overall['f1']:.3f} (tp={overall['tp']} fp={overall['fp']} "
           f"fn={overall['fn']} tn={overall['tn']}, n={overall['n']})")
+    baseline = aggregate(all_rows, "baseline")
+    print(f"baseline: precision={baseline['precision']:.3f} recall={baseline['recall']:.3f} "
+          f"f1={baseline['f1']:.3f}")
     for r in all_rows:
         if r["outcome"] in ("FP", "FN"):
-            print(f"  {r['outcome']} {r['id']} ({r['detector']}): {r.get('note', '')}")
+            print(f"  {r['outcome']} {r['id']} ({r['detector']})")
 
+    print("Separate scenarios:", ", ".join(f"{r['id']}={r['outcome']}" for r in source_rows))
+    out = Path(__file__).resolve().parent / "results.md"
+    report = render_markdown(all_rows, source_rows, throughput, review_cost_corpus, review_cost_synthetic)
     if "--write-results" in sys.argv:
-        out = Path(__file__).resolve().parent / "results.md"
-        out.write_text(render_markdown(server_rows, tool_rows, rugpull_rows, throughput,
-                                        review_cost_corpus, review_cost_realistic))
+        out.write_text(report)
         print(f"\nwrote {out}")
+    elif "--check" in sys.argv:
+        def stable_sections(text):
+            return text.partition("## Scan throughput")[0], text.partition("## Report length")[2]
+
+        if stable_sections(report) != stable_sections(out.read_text()):
+            print("Benchmark results differ from bench/results.md", file=sys.stderr)
+            return 1
+        print("Saved results match (timings excluded).")
     return 0
 
 

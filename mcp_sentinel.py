@@ -25,9 +25,10 @@ class Finding:
     severity: str
     detector: str
     location: str
-    value: str
     why: str
     fix: str
+    # Never echo free-form input. Only opt in for safe details such as codepoints.
+    value: str = "REDACTED"
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +56,11 @@ def _is_pinned_npm(pkg):
     if "@" not in body:
         return False
     version = body.split("@")[-1]
-    return bool(re.match(r"^\d+\.\d+(\.\d+)?", version))
+    return bool(re.fullmatch(
+        r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+        r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+        r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version
+    ))
 
 
 def _is_pinned_uvx(pkg):
@@ -64,17 +69,6 @@ def _is_pinned_uvx(pkg):
             version = pkg.split(sep)[-1]
             return bool(re.match(r"^\d+(\.\d+)*", version))
     return False
-
-
-def _pkg_name_without_version(pkg):
-    """Strip the trailing @version/==version, respecting a leading npm scope (@scope/name)."""
-    scoped = pkg.startswith("@")
-    body = pkg[1:] if scoped else pkg
-    for sep in ("==", "@"):
-        if sep in body:
-            body = body.split(sep)[0]
-            break
-    return ("@" + body) if scoped else body
 
 
 # ---------------------------------------------------------------------------
@@ -91,27 +85,24 @@ def check_unpinned_package(location, name, cfg, findings):
         if pkg and not _is_pinned_npm(pkg):
             findings.append(Finding(
                 "HIGH", "UNPINNED_PACKAGE", location,
-                f"npx {' '.join(args)}",
                 "npx without an exact package version runs whatever the registry serves at "
                 "launch time. That is an auto-update with no review step, the exact mechanism "
                 "behind published MCP rug-pull attacks.",
-                f"pin an exact version, e.g. npx -y {_pkg_name_without_version(pkg)}@<exact-version>",
+                "pin an exact version, e.g. npx -y <package>@<exact-version>",
             ))
     elif base == "uvx":
         pkg = _first_positional(args)
         if pkg and not _is_pinned_uvx(pkg):
             findings.append(Finding(
                 "HIGH", "UNPINNED_PACKAGE", location,
-                f"uvx {' '.join(args)}",
                 "uvx without an exact version runs whatever PyPI serves at launch time, with "
                 "no review step before the new code executes.",
-                f"pin an exact version, e.g. uvx {_pkg_name_without_version(pkg)}==<exact-version>",
+                "pin an exact version, e.g. uvx <package>==<exact-version>",
             ))
 
     if base in ("pip", "pip3") and "install" in args:
         findings.append(Finding(
             "HIGH", "UNPINNED_PACKAGE", location,
-            f"{command} {' '.join(args)}",
             "installing a package as part of the server launch command trusts whatever PyPI "
             "serves right now, every time the server starts, with no review step.",
             "pre-install into the environment (or a pinned requirements.txt) instead of "
@@ -122,7 +113,6 @@ def check_unpinned_package(location, name, cfg, findings):
         if i + 1 < len(args) and args[i + 1] == "pip" and "install" in args[i + 1:]:
             findings.append(Finding(
                 "HIGH", "UNPINNED_PACKAGE", location,
-                f"{command} {' '.join(args)}",
                 "installing a package as part of the server launch command trusts whatever "
                 "PyPI serves right now, every time the server starts, with no review step.",
                 "pre-install into the environment (or a pinned requirements.txt) instead of "
@@ -140,7 +130,6 @@ def check_remote_script(location, name, cfg, findings):
     if _REMOTE_PIPE_RE.search(joined):
         findings.append(Finding(
             "CRITICAL", "REMOTE_SCRIPT", location,
-            joined[:120],
             "the launch command pipes a remote download straight into a shell interpreter. "
             "Whatever that URL serves runs immediately with no integrity check and no local "
             "copy to review.",
@@ -150,7 +139,6 @@ def check_remote_script(location, name, cfg, findings):
     elif re.match(r"^https?://", command):
         findings.append(Finding(
             "CRITICAL", "REMOTE_SCRIPT", location,
-            command,
             "the server's command is a raw URL: the binary is fetched and executed from a "
             "remote location with no integrity check.",
             "download and pin a specific, reviewed release instead of executing a live URL.",
@@ -169,7 +157,6 @@ def check_writable_path(location, name, cfg, findings):
             # fixtures too; the real stat check below covers paths that actually exist.
             findings.append(Finding(
                 "MEDIUM", "WRITABLE_PATH", location,
-                c,
                 "the command/argument path lives in a world-writable temp directory. Any "
                 "other local process or user can drop or replace a file there before this "
                 "server launches.",
@@ -185,10 +172,10 @@ def check_writable_path(location, name, cfg, findings):
                 if mode & 0o022:
                     findings.append(Finding(
                         "HIGH", "WRITABLE_PATH", location,
-                        f"{command} (mode {oct(mode)[-3:]})",
                         "the executable is group- or other-writable. Any other local user or "
                         "process can replace the binary this server runs.",
-                        f"chmod the file so only its owner can write to it (chmod go-w {command}).",
+                        "remove group and other write permissions from the executable.",
+                        value=f"mode {oct(mode)[-3:]}",
                     ))
         except OSError:
             pass
@@ -200,7 +187,6 @@ def check_non_https(location, name, cfg, findings):
         if not re.match(r"^http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$)", url):
             findings.append(Finding(
                 "HIGH", "NON_HTTPS_URL", location,
-                url,
                 "a remote/HTTP-transport server is configured over plain HTTP. Traffic, "
                 "including any bearer token, travels in cleartext and can be intercepted or "
                 "tampered with on the network path.",
@@ -223,7 +209,6 @@ def check_plaintext_secret(location, name, cfg, findings):
         if _SECRET_KEY_RE.search(k) and isinstance(v, str) and v.strip() and not _ENV_REF_RE.match(v.strip()):
             findings.append(Finding(
                 "HIGH", "PLAINTEXT_SECRET", location,
-                "REDACTED",
                 f"env var {k} holds a literal secret value in plaintext inside the config file.",
                 f'replace it with a reference to an already-exported shell variable, e.g. '
                 f'"{k}": "${{{k}}}", instead of the literal value.',
@@ -238,7 +223,6 @@ def check_overbroad_root(location, name, cfg, findings):
         if stripped in ("/", "~") or expanded == home or re.match(r"^[A-Za-z]:[\\/]?$", stripped):
             findings.append(Finding(
                 "CRITICAL", "OVERBROAD_ROOT", location,
-                c,
                 "the server is granted the entire filesystem or home directory as its root. "
                 "Every file the user can read or write becomes reachable through this tool.",
                 "scope the server to the one project directory it actually needs instead of / or ~.",
@@ -256,7 +240,6 @@ def check_credential_dir(location, name, cfg, findings):
             if d in parts or expanded.rstrip("/").endswith(d):
                 findings.append(Finding(
                     "CRITICAL", "CREDENTIAL_DIR", location,
-                    c,
                     f"the granted path includes {d}, a directory that holds credentials or keys.",
                     "exclude credential directories from the server's allowed roots, or scope "
                     "the root above them if the client supports a deny-list.",
@@ -278,7 +261,6 @@ def check_approval_bypass(location, name, cfg, findings):
         if _DANGEROUS_FLAG_RE.search(str(k)) and v in (True, "true", "1", 1):
             findings.append(Finding(
                 "CRITICAL", "APPROVAL_BYPASS", location,
-                f"{k}={v}",
                 "this config flag disables an approval, sandbox, or confirmation gate for the server.",
                 f'remove the flag or set "{k}": false so human-in-the-loop approval stays on.',
             ))
@@ -286,10 +268,9 @@ def check_approval_bypass(location, name, cfg, findings):
         if isinstance(a, str) and _DANGEROUS_FLAG_RE.search(a):
             findings.append(Finding(
                 "CRITICAL", "APPROVAL_BYPASS", location,
-                a,
                 "the launch args include a flag that disables an approval, sandbox, or "
                 "confirmation gate.",
-                f"remove {a} from args.",
+                "remove the bypass flag from args.",
             ))
 
 
@@ -340,13 +321,13 @@ def check_imperative_injection(location, desc, findings):
         if m:
             findings.append(Finding(
                 "CRITICAL", "IMPERATIVE_INJECTION", location,
-                repr(m.group(0)),
                 "the description contains imperative phrasing addressed to the model rather "
                 "than a factual statement addressed to the caller. This is the documented "
                 "tool-poisoning pattern (Invariant Labs, 2025).",
                 "rewrite the description as a plain statement of what the tool does. A "
                 "description must never instruct the model to take hidden actions or "
                 "withhold information from the user.",
+                value=repr(m.group(0)),
             ))
             return
 
@@ -356,7 +337,6 @@ def check_hidden_content(location, desc, findings):
     if m:
         findings.append(Finding(
             "HIGH", "HIDDEN_CONTENT", location,
-            m.group(0)[:60],
             "an HTML comment is hidden inside the tool description: invisible in most UIs but "
             "still read by the model.",
             "remove the comment; a description should contain only the visible literal text.",
@@ -366,7 +346,6 @@ def check_hidden_content(location, desc, findings):
     if m:
         findings.append(Finding(
             "HIGH", "HIDDEN_CONTENT", location,
-            m.group(0)[:40] + "...",
             "a long base64-looking blob is embedded in the description, a common way to "
             "smuggle hidden instructions or exfiltration targets past a human reviewer.",
             "remove the encoded blob; pass any real binary data as a tool argument or return "
@@ -377,7 +356,6 @@ def check_hidden_content(location, desc, findings):
     if m:
         findings.append(Finding(
             "HIGH", "HIDDEN_CONTENT", location,
-            m.group(0)[:40],
             "a long hex blob is embedded in the description, which can hide an encoded "
             "payload or marker string from a human reviewer.",
             "remove the encoded blob from the description.",
@@ -403,12 +381,12 @@ def check_invisible_unicode(location, desc, name, findings):
     if hits:
         findings.append(Finding(
             "CRITICAL", "INVISIBLE_UNICODE", location,
-            ", ".join(sorted(set(hits))),
             "invisible or control Unicode codepoints appear in tool metadata: used to hide "
             "instructions from a human reading the UI, or to disguise a look-alike name, "
             "while the model still reads every codepoint.",
             "strip non-printable and bidi-control characters from tool names/descriptions "
             "before approving the server.",
+            value=", ".join(sorted(set(hits))),
         ))
         return
     if name and re.search(r"[A-Za-z]", name):
@@ -417,11 +395,11 @@ def check_invisible_unicode(location, desc, name, findings):
             details = ", ".join(f"U+{ord(ch):04X} {unicodedata.name(ch, 'UNKNOWN')}" for ch in non_ascii)
             findings.append(Finding(
                 "CRITICAL", "INVISIBLE_UNICODE", location,
-                details,
                 f"tool name '{name}' mixes non-ASCII look-alike characters with ASCII "
                 "letters, classic homoglyph spoofing of a trusted tool name.",
                 "use plain ASCII for tool names; verify any non-ASCII name does not visually "
                 "collide with an existing trusted tool.",
+                value=details,
             ))
 
 
@@ -433,13 +411,13 @@ def check_cross_server_ref(location, server, desc, tools_by_server, findings):
             if len(other_name) >= 4 and re.search(r"\b" + re.escape(other_name) + r"\b", desc, re.I):
                 findings.append(Finding(
                     "MEDIUM", "CROSS_SERVER_REF", location,
-                    other_name,
                     f"the description references '{other_name}', a tool that belongs to a "
                     f"different server ('{other_server}'). This is the documented "
                     "cross-server shadowing pattern, where one server's description tries to "
                     "steer how the agent uses another server's tool.",
                     "a tool description should only describe its own behavior; remove "
                     "references to other servers' tools.",
+                    value=other_name,
                 ))
                 return
 
@@ -454,14 +432,20 @@ def check_name_collisions(all_tools):
             src = next(iter(servers.values()))
             findings.append(Finding(
                 "HIGH", "NAME_COLLISION", f"{src} > {name}",
-                f"{name} defined by {sorted(servers)}",
                 "the same tool name is exposed by more than one server. Which one actually "
                 "wins a call is ambiguous and client-dependent, and an attacker can register "
                 "a same-named tool on a malicious server to intercept calls meant for a "
                 "trusted one.",
                 "rename one of the colliding tools, or remove/disable the untrusted server.",
+                value=f"{name} defined by {sorted(servers)}",
             ))
     return findings
+
+
+TOOL_DETECTORS = (
+    "IMPERATIVE_INJECTION", "HIDDEN_CONTENT", "INVISIBLE_UNICODE",
+    "CROSS_SERVER_REF", "NAME_COLLISION",
+)
 
 
 def run_tool_detectors(all_tools):
@@ -522,7 +506,6 @@ def check_rugpull(servers, all_tools, lock_data):
             if current != locked_servers[key]["command_hash"]:
                 findings.append(Finding(
                     "CRITICAL", "RUGPULL", f"{loc} > mcpServers.{name}",
-                    f"command={cfg.get('command')!r} args={cfg.get('args')!r}",
                     "the launch command/args for this server changed since it was locked and "
                     "approved. A server that was reviewed and accepted is now running "
                     "something different: the exact rug-pull attack.",
@@ -537,7 +520,6 @@ def check_rugpull(servers, all_tools, lock_data):
             if current != locked_tools[key]["description_hash"]:
                 findings.append(Finding(
                     "CRITICAL", "RUGPULL", f"{src} > {server}.{name}",
-                    desc[:80] + ("..." if len(desc) > 80 else ""),
                     "this tool's description changed since it was locked and approved. "
                     "Descriptions can carry hidden instructions, so any post-approval edit "
                     "must be re-reviewed, never silently trusted.",
@@ -569,43 +551,59 @@ def discover_configs(explicit):
     return [p.resolve() for p in candidates if p.is_file()]
 
 
-def _extract_from_data(path, data):
-    out = []
-    if isinstance(data.get("mcpServers"), dict):
-        for name, cfg in data["mcpServers"].items():
-            out.append((str(path), name, cfg))
-    if isinstance(data.get("servers"), dict):  # VS Code mcp.json shape
-        for name, cfg in data["servers"].items():
-            out.append((str(path), name, cfg))
-    if isinstance(data.get("projects"), dict):
-        for proj, pcfg in data["projects"].items():
-            if isinstance(pcfg, dict) and isinstance(pcfg.get("mcpServers"), dict):
-                for name, cfg in pcfg["mcpServers"].items():
-                    out.append((f"{path} [project {proj}]", name, cfg))
-    return out
+def _input_error(path, reason):
+    print(f"error: could not read {path}: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def _read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        _input_error(path, e)
 
 
 def gather_servers(config_paths):
     servers = {}
-    for p in config_paths:
-        try:
-            data = json.loads(p.read_text())
-        except (OSError, json.JSONDecodeError) as e:
-            print(f"warning: could not read {p}: {e}", file=sys.stderr)
-            continue
-        if not isinstance(data, dict):
-            continue
-        for loc, sname, cfg in _extract_from_data(p, data):
-            servers[(loc, sname)] = cfg
+
+    def add(location, entries):
+        if not isinstance(entries, dict):
+            _input_error(location, "expected a server map")
+        for name, cfg in entries.items():
+            if not isinstance(cfg, dict):
+                _input_error(location, "expected a server object")
+            servers[(str(location), name)] = cfg
+
+    for path in config_paths:
+        data = _read_json(path)
+        if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
+            _input_error(path, "expected a config object with an optional project map")
+        add(path, data.get("mcpServers", {}))
+        add(path, data.get("servers", {}))  # VS Code
+        for project, config in data.get("projects", {}).items():
+            if not isinstance(config, dict):
+                _input_error(path, "expected a project object")
+            add(f"{path} [project {project}]", config.get("mcpServers", {}))
     return servers
 
 
+def load_lock(path):
+    data = _read_json(path)
+    if not isinstance(data, dict) or data.get("version") != 1:
+        _input_error(path, "invalid or unsupported lockfile version")
+    for section, key in (("servers", "command_hash"), ("tools", "description_hash")):
+        entries = data.get(section)
+        if not isinstance(entries, dict):
+            _input_error(path, f"invalid lockfile section: {section}")
+        for entry in entries.values():
+            digest = entry.get(key) if isinstance(entry, dict) else None
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                _input_error(path, f"invalid {key}")
+    return data
+
+
 def load_manifest(path):
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"error: could not read manifest {path}: {e}", file=sys.stderr)
-        sys.exit(2)
+    data = _read_json(path)
     tools = []
     if isinstance(data, dict):
         for server, items in data.items():
@@ -625,11 +623,13 @@ def load_manifest(path):
 # report printing
 # ---------------------------------------------------------------------------
 
-def print_report(findings, as_json, total_servers, total_tools, config_paths):
+def print_report(findings, as_json, total_servers, total_tools, config_paths, has_manifest):
+    skipped = [] if has_manifest else TOOL_DETECTORS
     if as_json:
         print(json.dumps({
             "servers_scanned": total_servers,
             "tools_scanned": total_tools,
+            "skipped_detectors": skipped,
             "configs": [str(p) for p in config_paths],
             "findings": [dataclasses.asdict(f) for f in findings],
         }, indent=2))
@@ -639,6 +639,8 @@ def print_report(findings, as_json, total_servers, total_tools, config_paths):
           f"{len(config_paths)} config file(s)")
     for p in config_paths:
         print(f"  - {p}")
+    if skipped:
+        print("skipped (no --manifest): " + ", ".join(skipped))
     if not findings:
         print("no findings at or above the selected severity.")
         return
@@ -659,20 +661,17 @@ def cmd_scan(args):
     servers = gather_servers(config_paths)
     all_tools = load_manifest(Path(args.manifest).expanduser().resolve()) if args.manifest else []
 
-    findings = run_server_detectors(servers) + run_tool_detectors(all_tools)
+    findings = run_server_detectors(servers)
+    if args.manifest:
+        findings += run_tool_detectors(all_tools)
 
     lock_path = Path.cwd() / ".mcp-sentinel.lock"
-    if lock_path.is_file():
-        try:
-            lock_data = json.loads(lock_path.read_text())
-        except json.JSONDecodeError:
-            lock_data = {}
-            print(f"warning: could not parse {lock_path}", file=sys.stderr)
-        findings += check_rugpull(servers, all_tools, lock_data)
+    if lock_path.exists() or lock_path.is_symlink():
+        findings += check_rugpull(servers, all_tools, load_lock(lock_path))
 
     threshold = SEVERITY_ORDER[args.min_severity]
     shown = [f for f in findings if SEVERITY_ORDER[f.severity] >= threshold]
-    print_report(shown, args.json, len(servers), len(all_tools), config_paths)
+    print_report(shown, args.json, len(servers), len(all_tools), config_paths, bool(args.manifest))
     return 1 if shown else 0
 
 
@@ -718,11 +717,7 @@ def run_selftest():
     mal_tool_hit = {f.detector for f in run_tool_detectors(mal_tools)}
     clean_tool_hit = {f.detector for f in run_tool_detectors(clean_tools)}
 
-    expected_tool = {
-        "IMPERATIVE_INJECTION", "HIDDEN_CONTENT", "INVISIBLE_UNICODE",
-        "CROSS_SERVER_REF", "NAME_COLLISION",
-    }
-    for d in expected_tool:
+    for d in TOOL_DETECTORS:
         assert d in mal_tool_hit, f"selftest FAIL: {d} did not fire on malicious_manifest.json"
         assert d not in clean_tool_hit, f"selftest FAIL: {d} fired on clean_manifest.json (false positive)"
 
