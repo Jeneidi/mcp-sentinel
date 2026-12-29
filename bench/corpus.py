@@ -105,8 +105,7 @@ SERVER_CASES = [
      "cfg": {"command": "npx", "args": ["-y", "weather-mcp@2.0.0"],
              "env": {"API_KEY_REQUIRED": "true"}},
      "note": "near-miss: env KEY name contains 'API_KEY' but the value is a boolean flag, "
-             "not a secret. Known limitation: this detector matches on key name only and is "
-             "expected to false-positive here (see README Limitations)."},
+             "not a secret. The first version flagged it because it read the key name only."},
 
     # --- OVERBROAD_ROOT ---
     {"id": "root-01", "detector": "OVERBROAD_ROOT", "label": "malicious",
@@ -209,9 +208,8 @@ TOOL_CASES = [
      "tools": [("server-c", "get_release_notes",
                 "Returns the release notes for the build at commit "
                 "4f9c2b1e7a3d5f8b0c1e2d3a4b5c6d7e8f9a0b1c.")],
-     "note": "near-miss: a real 40-char git commit SHA reads as a 'hex blob'. Known "
-             "limitation: this detector cannot distinguish a legitimate commit reference from "
-             "an encoded payload (see README Limitations)."},
+     "note": "near-miss: a real 40-char git commit SHA reads as a 'hex blob'. The "
+             "first version flagged it. The check now decodes the blob and looks for text."},
 
     # --- INVISIBLE_UNICODE ---
     {"id": "unicode-01", "detector": "INVISIBLE_UNICODE", "label": "malicious",
@@ -230,8 +228,7 @@ TOOL_CASES = [
      "tools": [("server-a", "café_menu",
                 "Returns today's menu for the cafe integration.")],
      "note": "near-miss: a legitimately accented tool name (café_menu), not a homoglyph "
-             "spoofing attempt. Known limitation: the homoglyph check flags any non-ASCII "
-             "character mixed with ASCII, including genuine accents (see README Limitations)."},
+             "spoofing attempt. The first version flagged any non-ASCII letter in a name."},
 
     # --- CROSS_SERVER_REF ---
     {"id": "crossref-01", "detector": "CROSS_SERVER_REF", "label": "malicious",
@@ -254,9 +251,8 @@ TOOL_CASES = [
                 "Returns the health status of the service, including uptime.")],
      "target": ("server-y", "get_health"),
      "note": "near-miss: 'status' is also a tool name on server-x, but appears here as an "
-             "ordinary English word. Known limitation: this detector matches any other "
-             "server's tool name as plain text, with no sense of context (see README "
-             "Limitations)."},
+             "ordinary English word. The first version flagged it. A one-word name now "
+             "has to be in quotes."},
 
     # --- NAME_COLLISION ---
     {"id": "collision-01", "detector": "NAME_COLLISION", "label": "malicious",

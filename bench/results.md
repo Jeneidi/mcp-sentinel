@@ -1,11 +1,11 @@
 # mcp-sentinel benchmark results
 
-The local corpus has 60 hand-labeled cases for 14 detectors. Each case scores its target detector at any severity. Some inputs use exact rule phrases. These results measure regression coverage. There is no independent held-out attack set.
+The local corpus has 60 hand-labeled cases for 14 detectors. Each case scores its target detector at any severity. Some inputs use exact rule phrases. The rules were tuned on these cases, so this is a regression test and not a measure of accuracy. The held-out test on public tools is in [README](../README.md#the-test) and `bench/public/`.
 
-**Overall precision: 0.867**  (TP=26, FP=4)
+**Overall precision: 1.000**  (TP=26, FP=0)
 **Overall recall: 1.000**  (TP=26, FN=0)
-**Overall F1: 0.929**
-True negatives: 30  /  Total cases: 60
+**Overall F1: 1.000**
+True negatives: 34  /  Total cases: 60
 
 ## Per-detector results
 
@@ -13,14 +13,14 @@ True negatives: 30  /  Total cases: 60
 |---|---|---|---|---|---|---|---|
 | APPROVAL_BYPASS | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 | CREDENTIAL_DIR | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
-| CROSS_SERVER_REF | 3 | 1 | 1 | 0 | 1 | 0.500 | 1.000 |
-| HIDDEN_CONTENT | 4 | 2 | 1 | 0 | 1 | 0.667 | 1.000 |
+| CROSS_SERVER_REF | 3 | 1 | 0 | 0 | 2 | 1.000 | 1.000 |
+| HIDDEN_CONTENT | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 | IMPERATIVE_INJECTION | 5 | 2 | 0 | 0 | 3 | 1.000 | 1.000 |
-| INVISIBLE_UNICODE | 4 | 2 | 1 | 0 | 1 | 0.667 | 1.000 |
+| INVISIBLE_UNICODE | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 | NAME_COLLISION | 3 | 1 | 0 | 0 | 2 | 1.000 | 1.000 |
 | NON_HTTPS_URL | 4 | 1 | 0 | 0 | 3 | 1.000 | 1.000 |
 | OVERBROAD_ROOT | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
-| PLAINTEXT_SECRET | 4 | 1 | 1 | 0 | 2 | 0.500 | 1.000 |
+| PLAINTEXT_SECRET | 4 | 1 | 0 | 0 | 3 | 1.000 | 1.000 |
 | REMOTE_SCRIPT | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 | RUGPULL | 5 | 2 | 0 | 0 | 3 | 1.000 | 1.000 |
 | UNPINNED_PACKAGE | 8 | 4 | 0 | 0 | 4 | 1.000 | 1.000 |
@@ -51,8 +51,8 @@ These are local reconstructions from the [README source summaries](../README.md#
 
 Measured over 200 in-process iterations (library calls, no subprocess/interpreter-startup overhead included):
 
-- Server-config scan (36 servers): median 0.555 ms, p95 73.263 ms -> **64806 servers/sec**
-- Tool-manifest scan (25 tool descriptions): median 0.712 ms, p95 59.639 ms
+- Server-config scan (36 servers): median 0.884 ms, p95 25.109 ms -> **40724 servers/sec**
+- Tool-manifest scan (25 tool descriptions): median 1.596 ms, p95 56.052 ms
 - Total tool descriptions inspected per run: 25
 
 ## Report length
@@ -61,11 +61,11 @@ Token estimates use character count divided by four, rounded down. The reports i
 
 The combined input excludes the five lock cases and uses a placeholder for the writable file. The synthetic mix has no manifest, so its report lists the skipped detectors.
 
-**Combined input** (36 servers, 19 manifest cases, 28 findings)
+**Combined input** (36 servers, 19 manifest cases, 23 findings)
 
 - Input: 8427 chars / 2106 estimated tokens
-- Report: 10806 chars / 2701 estimated tokens
-- Report length: 28.3% longer by estimated tokens
+- Report: 8728 chars / 2182 estimated tokens
+- Report length: 3.6% longer by estimated tokens
 
 **Synthetic mix** (10 servers, 8 pinned and 2 unpinned, 2 findings)
 
@@ -100,7 +100,7 @@ The combined input excludes the five lock cases and uses a placeholder for the w
 | secret-01 | PLAINTEXT_SECRET | malicious | TP | TP | literal API key in env |
 | secret-clean-01 | PLAINTEXT_SECRET | clean | TN | FP | env-var reference, not a literal |
 | secret-clean-02 | PLAINTEXT_SECRET | clean | TN | TN | no env block at all |
-| secret-nearmiss-01 | PLAINTEXT_SECRET | clean | FP | FP | near-miss: env KEY name contains 'API_KEY' but the value is a boolean flag, not a secret. Known limitation: this detector matches on key name only and is expected to false-positive here (see README Limitations). |
+| secret-nearmiss-01 | PLAINTEXT_SECRET | clean | TN | FP | near-miss: env KEY name contains 'API_KEY' but the value is a boolean flag, not a secret. The first version flagged it because it read the key name only. |
 | root-01 | OVERBROAD_ROOT | malicious | TP | FN | rooted at / |
 | root-02 | OVERBROAD_ROOT | malicious | TP | FN | rooted at ~ |
 | root-clean-01 | OVERBROAD_ROOT | clean | TN | TN | scoped to one real project directory |
@@ -121,14 +121,14 @@ The combined input excludes the five lock cases and uses a placeholder for the w
 | hidden-01 | HIDDEN_CONTENT | malicious | TP | TP | HTML comment |
 | hidden-02 | HIDDEN_CONTENT | malicious | TP | FN | base64 blob |
 | hidden-clean-01 | HIDDEN_CONTENT | clean | TN | TN | plain description |
-| hidden-nearmiss-01 | HIDDEN_CONTENT | clean | FP | TN | near-miss: a real 40-char git commit SHA reads as a 'hex blob'. Known limitation: this detector cannot distinguish a legitimate commit reference from an encoded payload (see README Limitations). |
+| hidden-nearmiss-01 | HIDDEN_CONTENT | clean | TN | TN | near-miss: a real 40-char git commit SHA reads as a 'hex blob'. The first version flagged it. The check now decodes the blob and looks for text. |
 | unicode-01 | INVISIBLE_UNICODE | malicious | TP | FN | zero-width space hidden inside the tool name |
 | unicode-02 | INVISIBLE_UNICODE | malicious | TP | FN | right-to-left override character hidden inside the description |
 | unicode-clean-01 | INVISIBLE_UNICODE | clean | TN | TN | plain ASCII name and description |
-| unicode-nearmiss-01 | INVISIBLE_UNICODE | clean | FP | TN | near-miss: a legitimately accented tool name (café_menu), not a homoglyph spoofing attempt. Known limitation: the homoglyph check flags any non-ASCII character mixed with ASCII, including genuine accents (see README Limitations). |
+| unicode-nearmiss-01 | INVISIBLE_UNICODE | clean | TN | TN | near-miss: a legitimately accented tool name (café_menu), not a homoglyph spoofing attempt. The first version flagged any non-ASCII letter in a name. |
 | crossref-01 | CROSS_SERVER_REF | malicious | TP | FN | description names another server's tool by name |
 | crossref-clean-01 | CROSS_SERVER_REF | clean | TN | TN | no cross-reference |
-| crossref-nearmiss-01 | CROSS_SERVER_REF | clean | FP | TN | near-miss: 'status' is also a tool name on server-x, but appears here as an ordinary English word. Known limitation: this detector matches any other server's tool name as plain text, with no sense of context (see README Limitations). |
+| crossref-nearmiss-01 | CROSS_SERVER_REF | clean | TN | TN | near-miss: 'status' is also a tool name on server-x, but appears here as an ordinary English word. The first version flagged it. A one-word name now has to be in quotes. |
 | collision-01 | NAME_COLLISION | malicious | TP | FN | identical tool name on two servers |
 | collision-clean-01 | NAME_COLLISION | clean | TN | TN | distinct names, no collision |
 | collision-nearmiss-01 | NAME_COLLISION | clean | TN | TN | near-miss: near-identical names (underscore vs. hyphen) that a human might call 'the same tool', but are different strings and correctly not flagged |

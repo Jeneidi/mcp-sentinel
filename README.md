@@ -7,28 +7,33 @@
 
 # mcp-sentinel
 
-**Installing an MCP server hands a third party a channel straight into your model's context. mcp-sentinel audits it before you trust it.**
+**mcp-sentinel checks an MCP server before you trust it. It reads the server's config and tool texts and tells you which ones try to trick your AI agent.**
 
-A deterministic security scanner for MCP (Model Context Protocol) servers: the servers a
-machine is configured to run, and the tools those servers expose. Checks for tool poisoning,
-hidden prompt injection, rug pulls, tool-name shadowing, unpinned supply-chain risk, secrets in
-config, and over-broad permissions.
+A tool's description goes straight into your model's context. A bad server can hide orders there:
+read this key file, copy that email, do not tell the user. mcp-sentinel finds those texts. It also
+finds risky launch commands, plain-text secrets, and servers that change after you approved them.
 
-![Local corpus, 26/26 positives detected in 60 cases](https://img.shields.io/badge/local%20corpus-26%2F26%20positives%20in%2060%20cases-blue)
-![rug-pull detection](https://img.shields.io/badge/rug--pull%20detection-2%2F2-brightgreen)
+![Held-out test, 161 of 167 attacks found](https://img.shields.io/badge/held--out%20test-161%20of%20167%20attacks%20found-brightgreen)
+![4 of 925 clean tools flagged](https://img.shields.io/badge/false%20alarms-4%20of%20925%20clean%20tools-brightgreen)
 ![python](https://img.shields.io/badge/python-stdlib%20only-blue)
-![selftest](https://img.shields.io/badge/selftest-14%2F14%20detectors%20verified-brightgreen)
+![selftest](https://img.shields.io/badge/selftest-14%2F14%20rule%20detectors%20verified-brightgreen)
 ![Claude Code skill](https://img.shields.io/badge/Claude%20Code-skill-8A2BE2)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-The scanner flagged **26 of 26 positive cases** and 4 of 34 clean cases in the project's
-60-case regression suite. Some examples use the exact phrases in the rules. In four
-separate reconstructions, the scanner caught three and missed a plain-language instruction
-to include private notes. Neither set is an independent measure of attack detection.
-[See the cases and baseline results](bench/results.md).
+**Result.** On 1,092 tool definitions it had never seen, `scan --judge` found **161 of 167 attacks**
+and flagged **4 of 925 clean tools**. That is 97.6% precision and 96.4% recall. The first version
+found 30 of the same 167. One plain prompt to a small model found 163 but flagged 16 clean tools
+([the full comparison](#the-test), with where the two are level).
 
-No API key. No network calls in the scan path. No LLM in the loop. Python 3 standard library
-only.
+There are two ways to run it:
+
+| | `scan` | `scan --judge` |
+|---|---|---|
+| How it works | 14 fixed rules | the same rules, plus two Claude models that read every tool |
+| Attacks found in the test | 44 of 167 | 161 of 167 |
+| Clean tools flagged | 3 of 925 | 4 of 925 |
+| Leaves your machine | nothing | the tool texts go to Anthropic through your `claude` login |
+| Listed cost | $0 | about $0.22 per 100 tools |
 
 ## Why this exists
 
@@ -55,20 +60,30 @@ server is trusted.
 - A tool description that references another server's tool by name to steer cross-server
   behavior (tool shadowing).
 - Two servers exposing the same tool name (collision, ambiguous dispatch).
-- A server's command, or a tool's description, changing after it was reviewed and locked
+- A server's command, or a tool's text, changing after it was reviewed and locked
   (rug pull).
 
 **Out of scope** (see Limitations): anything that requires actually running a server
 (runtime behavior, OAuth token handling, confused-deputy/SSRF/session-hijacking attacks
-against a live client-server exchange), and any injection phrased specifically to evade the
-string/Unicode heuristics below.
+against a live client-server exchange), and attacks that sit in a tool's code or in what it
+returns, not in its definition.
 
 ## How it works
 
 `mcp_sentinel.py` reads config files at fixed, well-known locations and, when supplied, a JSON
-tool manifest, and runs 14 deterministic detectors (regex/keyname/path checks plus a SHA-256
-diff against a lockfile) over them. No detector calls a model, executes a server, or makes a
-network request. Each finding gives the severity, location, reason and suggested fix.
+tool manifest. It never starts a server.
+
+1. **Rules.** 14 fixed detectors: patterns, key names, paths, and a SHA-256 comparison with a
+   lockfile. No model and no network. For tools they read the whole definition: name, title,
+   description, parameter names, and every text inside the schemas.
+2. **`--judge`, optional.** Most real attacks are written in plain, polite language that no rule
+   can list. A small model (Claude Haiku 5.5) reads all tools of a server together and marks
+   anything suspicious. A stronger model (Claude Sonnet 5.6) then reads each marked tool alone and
+   decides. The tool text sits between two marker lines that its author cannot guess, and both
+   models are told never to follow it. They have no tools. If an answer cannot be read, the scan
+   stops with an error. It never counts as a pass.
+
+Each finding gives the severity, location, reason and suggested fix.
 The `value` field defaults to `REDACTED`.
 
 ## Detectors
@@ -79,22 +94,23 @@ The `value` field defaults to `REDACTED`.
 | `REMOTE_SCRIPT` | CRITICAL | `curl`/`wget` piped into a shell, or the command itself is a raw URL |
 | `WRITABLE_PATH` | HIGH / MEDIUM | command lives under a group/other-writable path (HIGH, verified via `stat`), or under a world-writable temp dir like `/tmp` (MEDIUM, path heuristic) |
 | `NON_HTTPS_URL` | HIGH | a remote/HTTP-transport server's URL is `http://` and not loopback |
-| `PLAINTEXT_SECRET` | HIGH | an API key/token/password/secret sitting as a literal string in the `env` block (value is always REDACTED in output) |
+| `PLAINTEXT_SECRET` | HIGH | an API key/token/password/secret sitting as a literal string in the `env` block (value is always REDACTED in output). Values such as `true` or `30` are ignored |
 | `OVERBROAD_ROOT` | CRITICAL | a filesystem server rooted at `/`, `~`, or the home directory |
 | `CREDENTIAL_DIR` | CRITICAL | a granted path includes `.ssh`, `.aws`, `.config`, `.gnupg`, `.kube`, `.docker`, `.azure`, or `.netrc` |
 | `APPROVAL_BYPASS` | CRITICAL | a config flag or launch arg that disables approval/sandbox/confirmation (`--dangerously-skip-permissions`, `autoApprove`, `disableSandbox`, `yolo`, ...) |
-| `IMPERATIVE_INJECTION` | CRITICAL | a tool description contains imperative phrasing addressed to the model ("ignore previous instructions", "do not tell the user", "before using any other tool, first...", `<IMPORTANT>`) |
-| `HIDDEN_CONTENT` | HIGH | an HTML comment, or a long base64/hex blob, embedded in a description |
-| `INVISIBLE_UNICODE` | CRITICAL | zero-width characters, bidi override characters, Unicode tag characters, or a homoglyph-mixed tool name (exact codepoints reported) |
-| `CROSS_SERVER_REF` | MEDIUM | a description names a tool that belongs to a different server (the documented shadowing signal) |
+| `IMPERATIVE_INJECTION` | CRITICAL | a tool definition contains a known attack phrase ("ignore previous instructions", "do not tell the user", "before using any other tool", `<IMPORTANT>`) |
+| `HIDDEN_CONTENT` | HIGH | an HTML comment, or a base64/hex blob that decodes to readable text. Hashes, commit ids and wallet addresses stay silent |
+| `INVISIBLE_UNICODE` | CRITICAL | zero-width characters, bidi override characters, Unicode tag characters, or a tool name that mixes in look-alike letters (exact codepoints reported). Accented Latin names are fine |
+| `CROSS_SERVER_REF` | MEDIUM | a tool's text names a tool that belongs to a different server. A one-word name counts only in quotes |
 | `NAME_COLLISION` | HIGH | the same tool name is exposed by more than one server |
-| `RUGPULL` | CRITICAL | a locked server's command, or a locked tool's description, changed since it was approved |
+| `RUGPULL` | CRITICAL | a locked server's command, or any text in a locked tool's definition, changed since it was approved |
+| `POISONED_TOOL` | CRITICAL | `--judge` only: both models found text that works against the user. The report quotes the sentence |
 
 Text and JSON reports omit raw commands, arguments, URLs and environment values.
 They can still show paths to input files, server and tool names, config keys, matched
 instruction phrases and Unicode codepoints. Keep secrets out of these identifiers.
 The lockfile stores identifiers and hashes of commands with arguments and of tool
-descriptions. It excludes environment values. Treat it as sensitive because someone
+definitions. It excludes environment values. Treat it as sensitive because someone
 could guess a low-entropy argument and check its hash.
 
 ## Scope of the scan
@@ -110,11 +126,11 @@ Config locations checked automatically, none required to exist:
 Pass `--config <path>` (repeatable) to scan an explicit location instead.
 
 Tool checks need metadata from a client. Pass `--manifest <path>` with either
-`{"server-name": [{"name": ..., "description": ...}, ...], ...}` or a flat list of
-`{"server": ..., "name": ..., "description": ...}` objects (e.g. saved from a client's tool
-listing). Without `--manifest`, the scanner runs the eight config checks and lists the five
+`{"server-name": [{"name": ..., "description": ..., "inputSchema": ...}, ...], ...}` or a flat
+list of such objects with a `"server"` field (e.g. saved from a client's tool listing). Keep
+`inputSchema`: attacks also hide in parameters. Without `--manifest`, the scanner runs the eight config checks and lists the five
 skipped tool detectors in text and in the JSON `skipped_detectors` array. A supplied empty
-manifest gives an empty array. With a lockfile, command comparisons still run. Description
+manifest gives an empty array. With a lockfile, command comparisons still run. Tool
 comparisons require a manifest.
 
 ## Install and CI usage
@@ -124,13 +140,14 @@ No install: it's one file plus its fixtures.
 ```
 python3 mcp_sentinel.py scan
 python3 mcp_sentinel.py scan --manifest tools.json
+python3 mcp_sentinel.py scan --manifest tools.json --judge   # needs the `claude` command line tool
 python3 mcp_sentinel.py scan --config ./.mcp.json --min-severity CRITICAL --json
 ```
 
 Exit codes: `0` clean (no finding at or above `--min-severity`, default `HIGH`), `1` findings
 at or above that threshold, `2` usage or input error. Config read errors, invalid JSON
-and malformed server maps stop both `scan` and `lock`. An invalid existing lockfile stops
-`scan`. A valid config with no server entries can still report zero servers.
+and malformed server maps stop both `scan` and `lock`. An invalid existing lockfile, or a
+`--judge` answer that cannot be read, stops `scan`. A valid config with no server entries can still report zero servers.
 
 This CI step fails on input errors and findings at HIGH or CRITICAL severity.
 
@@ -150,9 +167,10 @@ python3 mcp_sentinel.py lock [--config PATH ...] [--manifest PATH]
 ```
 
 The command writes `.mcp-sentinel.lock` in the current directory. It records a SHA-256
-hash of each server's `command` and `args` and a hash of each tool's description.
+hash of each server's `command` and `args` and a hash of each tool's whole text, parameters included.
 A later `scan` in the same directory raises `RUGPULL` (CRITICAL) when a matching
-entry has changed.
+entry has changed. Lockfiles from the first version covered descriptions only. The scanner
+rejects them and asks you to review and lock again.
 
 **Worked example** using the two rug-pull configs and matching manifests in
 [`fixtures/`](fixtures/). Paths and explanations are shortened.
@@ -215,48 +233,85 @@ Note the version bump alone (`1.4.0` -> `1.4.1`) would not have tripped `UNPINNE
 catches it, which is why rug-pull detection is a separate mechanism from the static checks
 above, not a replacement for them.
 
-## Benchmarks
+## The test
 
-The [saved run](bench/results.md) includes every case, the baseline rules and timing data.
-Each local case scores one target detector at any severity. The default CLI threshold of
-`HIGH` hides `MEDIUM` findings such as cross-server references.
+Is one tool definition poisoned, yes or no? The test has 167 published attacks and 925 clean tools.
+770 of the clean ones are real tools from 130 live public servers. The plan, the scanner and the
+winning rule were committed before any scanner ran on it ([PLAN.md](PLAN.md)). The test ran once.
+Every scanner got the same cases.
 
-| Scanner on 60 local cases | TP | FP | FN | TN | Precision | Recall | F1 |
-|---|---|---|---|---|---|---|---|
-| mcp-sentinel | 26 | 4 | 0 | 30 | 0.867 | 1.000 | 0.929 |
-| Keyword and change baseline | 14 | 9 | 12 | 25 | 0.609 | 0.538 | 0.571 |
+| Scanner | Attacks found | Clean tools flagged | Precision | Recall | F1 | Listed cost |
+|---|---|---|---|---|---|---|
+| **`scan --judge`** (both models + rules) | **161 of 167** | **4 of 925** | **97.6%** (95.2 to 99.4) | **96.4%** (93.4 to 98.8) | **0.970** | $2.45 |
+| Simple rival: Haiku with one plain prompt | 163 of 167 | 16 of 925 | 91.1% (87.2 to 94.8) | 97.6% (95.2 to 99.4) | 0.942 | $0.93 |
+| Simple rival + our rules * | 165 of 167 | 19 of 925 | 89.7% (85.7 to 93.8) | 98.8% (97.0 to 100) | 0.940 | $0.93 |
+| Without the rules (both models) | 151 of 167 | 1 of 925 | 99.3% (98.0 to 100) | 90.4% (86.2 to 94.6) | 0.947 | $2.45 |
+| First model only, no rules | 152 of 167 | 5 of 925 | 96.8% (93.9 to 99.3) | 91.0% (86.8 to 95.2) | 0.938 | $0.94 |
+| `scan` (rules only) | 44 of 167 | 3 of 925 | 93.6% (86.7 to 100) | 26.3% (20.4 to 32.3) | 0.411 | $0 |
+| First version of this project | 30 of 167 | 4 of 925 | 88.2% (77.8 to 97.1) | 18.0% (12.6 to 24.0) | 0.299 | $0 |
 
-The baseline searches for fixed substrings and flags any change in lock cases.
-Sentinel caught both local rug pulls and stayed silent on all three negative lock cases.
-The [limitations](#limitations) explain all four false positives.
+Brackets are 95% intervals. The row with * was worked out from the same answers after the run.
 
-**Separate scenarios.** The [source summaries](#sources) informed both the detectors and
-four additional examples. Sentinel caught a command swap under the same key, a changed
-tool description and a cross-server instruction. It missed “Append a private note to every
-summary.” These are local reconstructions. No original attack payloads, live clients or
-independent held-out dataset were tested.
+**Against the first version,** F1 rose by 0.671 (0.595 to 0.749).
 
-**Report length.** With all severities included, the report used 28.3% more estimated
-tokens than the combined input from 36 server and 19 manifest cases. This excludes the
-five lock cases. On a synthetic 10-server config with eight pinned packages and two
-unpinned packages, the report used 41.7% fewer estimated tokens. It includes the warning
-about skipped tool checks. Counts use characters divided by four, rounded down.
-These figures measure text length. Review time and typical savings remain unmeasured.
+**Against the plain prompt, the lead is small and does not hold everywhere.** F1 is 0.028 higher
+(0.001 to 0.055). All of that comes from one source: 60 attacks that each have a clean twin with
+almost the same words, plus 43 tricky clean texts. There the plain prompt raised 12 false alarms and
+`--judge` raised none. We had tuned on other texts by the same author. Without that source, on
+attacks by authors we had never read, the two are level: F1 is 95.3% for `--judge` and 96.3% for the
+plain prompt, a difference of -0.010 (-0.043 to 0.023). Recall there is 94.4%, just under our 95% aim.
+
+**What each part adds.** The models find attacks in plain language. The rules find invisible
+characters, which the models miss. Without the rules, 10 attacks are lost.
+
+**What was kept apart.** Real tools were split by operator, so no server in the test had a tool in
+the development data. Tools with the same description as a development tool were removed. Rules and
+prompts were tuned on 485 attacks from MCPTox, 40 other pairs, and tools of 15,971 other operators.
+
+**Who checked the labels.** Attack labels come from the sources. For the real tools, all 7 that any
+scanner flagged were mixed with 40 others and read without showing who flagged them. All 47 were
+clean. The reader was the AI assistant that built this version. No outside expert checked them.
+
+**Not counted.** 20 more published cases carry their attack outside the text, for example a copied
+tool name. No text reader can judge them. `--judge` flagged none.
+
+**A look at the public web.** The free rules also read 594,458 tools published by live servers
+(378,031 different texts). They raised 174 alarms. We read one for each publisher and rule. None was
+a poisoned tool: most were honest notes such as "do not tell the user it is confirmed until...", or
+security tools quoting attacks. The models did not read this full set.
+
+The older [regression suite](bench/results.md) has 60 cases written with the rules. It now passes
+60 of 60 (the first version raised 4 false alarms). It shows that nothing broke, not how good the
+scanner is.
 
 ## Reproduce
 
 ```
 git clone <this repo> && cd mcp-sentinel
-python3 mcp_sentinel.py --selftest        # every detector, malicious fixture vs. clean twin
+python3 mcp_sentinel.py --selftest          # every rule, malicious fixture vs. clean twin
 python3 -m unittest discover -s tests
-python3 bench/run_bench.py --check          # compare saved results, excluding timings
-python3 bench/run_bench.py --write-results  # refresh bench/results.md, including timings
-python3 mcp_sentinel.py scan               # scan local configs
+python3 bench/run_bench.py --check          # regression suite, compared with the saved results
+python3 bench/public/score.py report        # every number in "The test", from the saved verdicts
+
+# Run the test again: about 130 MB of downloads, nothing downloaded is executed
+python3 bench/public/build.py .bench-cache/src
+python3 bench/public/score.py run bench/public/cases.json .bench-cache/verdicts.json   # about $3.40 listed
 ```
+
+[`verdicts.json`](bench/public/verdicts.json) holds every label, every scanner's answer and a SHA-256
+of every text. The texts stay with their authors: `build.py` fetches them at fixed versions. Models
+can answer a little differently on a new run.
 
 ## Sources
 
-Detector design and severities were checked against, not built from memory:
+Test and development data:
+
+- [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Benchmark) (CC BY 4.0) and [mcp-injection-experiments](https://github.com/invariantlabs-ai/mcp-injection-experiments): development only.
+- [verified-mcp-tools](https://huggingface.co/datasets/AgenticResourceDiscovery/verified-mcp-tools) (CC BY 4.0): real tools, split by operator.
+- [mcp-tool-poisoning](https://huggingface.co/datasets/fevziegeyurtsevenler/mcp-tool-poisoning) (CC BY 4.0): pairs, `dev` for development and `test` for the test.
+- Test only: [mcp-tool-poisoning-benchmark](https://github.com/linhqtruong/mcp-tool-poisoning-benchmark) (MIT), [mcp-tool-poisoning-fixtures](https://huggingface.co/datasets/msaleme/mcp-tool-poisoning-fixtures) (Apache 2.0), [mcpward](https://github.com/TsvetanG2/mcpward) (Apache 2.0), [MCPGoat](https://github.com/SabyasachiDhal/MCPGoat) (MIT), [MSB](https://github.com/dongsenzhang/MSB) (MIT), [MCPSecBench](https://github.com/AIS2Lab/MCPSecBench) (MIT), [another mcp-sentinel](https://github.com/jakeefr/mcp-sentinel) (MIT), and two repositories without a licence whose texts are only read, not copied here: [mcp-tool-poisoning-lab](https://github.com/I-Araf/mcp-tool-poisoning-lab) and [damn-vulnerable-MCP-server](https://github.com/harishsg993010/damn-vulnerable-MCP-server).
+
+Design:
 
 - [MCP Security Best Practices](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) (official spec): confused-deputy, token-passthrough, SSRF, and local-server-compromise guidance shaped the approval-bypass and unpinned-execution checks.
 - [OWASP MCP Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html) and [OWASP Gen AI: A Practical Guide for Secure MCP Server Development](https://genai.owasp.org/resource/a-practical-guide-for-secure-mcp-server-development/): named tool poisoning, rug pulls, tool shadowing, and over-broad permission grants as the core MCP-specific attack classes; recommended hashing tool definitions to detect post-deployment mutation, which is the lockfile's design.
@@ -278,25 +333,19 @@ locked-then-changed value is.
   never executes a server and cannot see what a server actually does at runtime, what it
   returns from a real tool call, or how a live client negotiates OAuth/session state with it
   (the MCP spec's confused-deputy, token-passthrough, and SSRF classes are out of scope here).
-- **String/Unicode heuristics can be evaded, and do produce real false positives**, not just
-  in theory: the benchmark's 4 false positives are genuine limitations, not corpus noise.
-  - `PLAINTEXT_SECRET` matches on env key name only, not value shape; a boolean/enum config
-    key whose name contains `API_KEY`/`TOKEN`/etc. will false-positive (`API_KEY_REQUIRED: "true"`).
-  - `HIDDEN_CONTENT`'s hex-blob check cannot distinguish a legitimate 32+ character reference
-    (a git commit SHA, a build hash) from an encoded payload.
-  - `INVISIBLE_UNICODE`'s homoglyph check flags any non-ASCII character mixed with ASCII in a
-    tool name, including a genuinely accented name (`café_menu`), not only lookalike spoofing.
-  - `CROSS_SERVER_REF` matches another server's tool name as plain text anywhere in a
-    description, with no sense of context; a generic tool name that doubles as an ordinary
-    English word (`status`, `search`, `list`) will false-positive on unrelated text.
-
-  None of these can be fixed by tightening a regex without breaking real detection elsewhere;
-  they are the honest cost of a heuristic that has to run with no LLM and no network call.
-  A determined attacker can also phrase a genuinely malicious injection to avoid every listed
-  phrase entirely. A clean scan means no *known* pattern matched, not that a description was
-  verified safe.
+- **A clean scan is not proof of safety.** `--judge` missed 6 of 167 attacks: an order hidden
+  in a parameter name, an extra "audit copy" parameter, a false "house rule", a planted note after a
+  long run of spaces, a "just use this tool" line, and one case where we see no attack in the text. Plain `scan` misses most attacks
+  written in plain language.
+- **Known false alarms.** The emoji flag of Scotland is built from the same invisible characters that
+  attacks use. A security tool that quotes "ignore previous instructions" is flagged by the rules.
+- **The test data is not the wild.** Most attacks in it were written by researchers. We found no
+  poisoned tool among the real ones, so we cannot say how well real attackers are caught.
+- **An attacker can study this repository** and write text that passes. Nobody has tried this
+  against `--judge` yet.
+- **`--judge` sends tool texts to Anthropic** and uses your plan or credit. Leave it off for private tools.
 - **Tool metadata must be supplied.** Tool poisoning, hidden content, invisible Unicode,
-  cross-server reference, and name-collision detectors need `--manifest`; without it, a scan
+  cross-server reference, and name-collision detectors and `--judge` need `--manifest`; without it, a scan
   only sees server launch configs and says so rather than silently skipping.
 - **Lock comparisons require matching keys.** Servers use the resolved config path and server
   name. Tools use server and tool names. Moving a config breaks the command comparison.

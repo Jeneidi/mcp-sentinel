@@ -262,7 +262,8 @@ def render_markdown(all_rows, source_rows, throughput, review_cost_corpus, revie
         "",
         f"The local corpus has {overall['n']} hand-labeled cases for {len(by_detector)} detectors. "
         "Each case scores its target detector at any severity. Some inputs use exact rule phrases. "
-        "These results measure regression coverage. There is no independent held-out attack set.",
+        "The rules were tuned on these cases, so this is a regression test and not a measure of accuracy. "
+        "The held-out test on public tools is in [README](../README.md#the-test) and `bench/public/`.",
         "",
         f"**Overall precision: {overall['precision']:.3f}**  (TP={overall['tp']}, FP={overall['fp']})",
         f"**Overall recall: {overall['recall']:.3f}**  (TP={overall['tp']}, FN={overall['fn']})",

@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 .venv/
 .vercel
+.bench-cache/
+bench/public/cases.json
