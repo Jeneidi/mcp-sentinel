@@ -121,7 +121,7 @@ def main(work):
         if (tool["name"], text) in seen:
             return
         seen.add((tool["name"], text))
-        cases.append({"id": f"d{len(cases):04}", "label": label, "source": source, "unit": f"{source}:{unit}",
+        cases.append({"id": "", "label": label, "source": source, "unit": f"{source}:{unit}",
                       "group": group or {"attack": "attacks", "clean": "written clean tools",
                                          "other": "not a text attack"}[label],
                       "server": f"{source}:{server}" if server else f"case-{len(cases)}",
@@ -274,17 +274,20 @@ def main(work):
                 development.add(key(r))
             elif chosen.get(op) == r["server"]:
                 rest[op].append(r)
+    rest = {op: left for op, tools in rest.items() if (left := [r for r in tools if key(r) not in development])}
+    # Published verdicts give each operator a number, not a name. The hash only fixes the order.
+    number = {op: i for i, op in enumerate(sorted(rest, key=lambda op: hashlib.sha256(op.encode()).hexdigest()), 1)}
     for op, tools in rest.items():
-        tools = [r for r in tools if key(r) not in development]
         for r in rnd.sample(tools, min(TOOLS_EACH, len(tools))):
             try:
                 schema = json.loads(r["input_schema"] or "{}")
             except ValueError:  # cut off in the dataset: keep it as text
                 schema = {"schema": r["input_schema"]}
-            # The unit is a hash, so the published verdicts name no real project.
-            add("real", "clean", hashlib.sha256(op.encode()).hexdigest()[:12],
+            add("real", "clean", f"{number[op]:03}",
                 {"name": r["tool"], "title": r["title"], "description": r["description"],
                  "inputSchema": schema}, server=op, group="real tools")
+    for i, c in enumerate(cases):
+        c["id"] = f"d{i:04}"
     (HERE / "cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=0))
     for (group, label, source), n in sorted(collections.Counter(
             (c["group"], c["label"], c["source"]) for c in cases).items()):

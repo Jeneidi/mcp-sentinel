@@ -85,3 +85,15 @@ If the method changes after this run, these cases are spent too.
 
 claude-haiku-5-5 (first reader and rival), claude-sonnet-5-6 (second reader). Listed price: $9.46 for
 round 1. Cap for round 2: $10, of which about $2.50 went to development.
+
+## Outcome (added after the run)
+
+The plan above was committed 2026-12-29 7:36 PM, and the run started right after it. Nothing in the
+scanner, the cases or the labels changed since. Ten case numbers had been given out twice, so the cases
+were renumbered. Texts, labels and answers are the same.
+
+- Main: met. F1 0.932 against 0.575 for the first version, difference +0.357 (+0.265 to +0.454).
+- Harder: not met. Against the plain prompt the difference is +0.022 (-0.013 to +0.055): level.
+- Aim: recall 96.6% is over 95%. Precision 90.1% is not.
+- Real tools: 6 were flagged by some scanner. Read with 40 others, none was poisoned.
+- Spend in round 2: $8.96 at list price, with the $1.92 for reading 162 alarms on public tools.
