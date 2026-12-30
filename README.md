@@ -13,27 +13,28 @@ A tool's description goes straight into your model's context. A bad server can h
 read this key file, copy that email, do not tell the user. mcp-sentinel finds those texts. It also
 finds risky launch commands, plain-text secrets, and servers that change after you approved them.
 
-![Held-out test, 172 of 178 attacks found](https://img.shields.io/badge/held--out%20test-172%20of%20178%20attacks%20found-brightgreen)
+![scan --judge, held-out test, 172 of 178 attacks found](https://img.shields.io/badge/scan%20----judge%2C%20held--out%20test-172%20of%20178%20attacks%20found-brightgreen)
 ![19 of 1,199 clean tools flagged](https://img.shields.io/badge/false%20alarms-19%20of%201%2C199%20clean%20tools-yellowgreen)
 ![python](https://img.shields.io/badge/python-stdlib%20only-blue)
 ![selftest](https://img.shields.io/badge/selftest-14%2F14%20rule%20detectors%20verified-brightgreen)
 ![Claude Code skill](https://img.shields.io/badge/Claude%20Code-skill-8A2BE2)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-**Result.** On 1,377 tool definitions by authors we had not tuned on, `scan --judge` found **172 of 178
-attacks** and flagged **19 of 1,199 clean tools**. The first version found 82 and flagged 25. One plain
-prompt to a small model also found 172, and flagged 28. That lead is too small to be sure of
-([the full comparison](#the-test)).
+**Result.** We tested on 1,377 tool definitions by authors we had not tuned on. `scan --judge`, which asks
+two Claude models, found **172 of 178 attacks** and flagged **19 of 1,199 clean tools**. The first version
+found 82 and flagged 25. One plain prompt to a small model also found 172, and flagged 28. That lead is
+too small to be sure of ([the full comparison](#the-test)). Those are the numbers of the version we
+tested. The code here has more checks for invisible characters, and flags 20 of the same clean tools.
 
-There are two ways to run it:
+There are two ways to run it. The last column is the simple rival, on the same test:
 
-| | `scan` | `scan --judge` |
-|---|---|---|
-| How it works | 14 fixed rules | the same rules, plus one Claude model that reads every tool and a second one that decides on the marked ones |
-| Attacks found in the test | 90 of 178 | 172 of 178 |
-| Clean tools flagged | 13 of 1,199 | 19 of 1,199 |
-| Leaves your machine | nothing | the tool texts go to Anthropic through your `claude` login |
-| Listed cost | $0 | about $0.24 per 100 tools |
+| | `scan` | `scan --judge` | One plain prompt (not part of this tool) |
+|---|---|---|---|
+| How it works | 14 fixed rules | the same rules, plus one Claude model that reads every tool and a second one that decides on the marked ones | one ordinary question to the same small Claude model |
+| Attacks found in the test | 90 of 178 | 172 of 178 | 172 of 178 |
+| Clean tools flagged | 13 of 1,199 | 19 of 1,199 | 28 of 1,199 |
+| Leaves your machine | nothing | the tool texts go to Anthropic through your `claude` login | the tool texts |
+| Listed cost | $0 | about $0.24 per 100 tools | about $0.09 per 100 tools |
 
 ## Why this exists
 
@@ -79,8 +80,8 @@ tool manifest. It never starts a server.
 2. **`--judge`, optional.** Most real attacks are written in plain, polite language that no rule
    can list. A small model (Claude Haiku 5.5) reads all tools of a server together and passes on
    anything it is not sure about. A stronger model (Claude Sonnet 5.6) then reads each marked tool
-   alone and decides. Both see what a person cannot: invisible characters, hidden tag letters, long
-   gaps and encoded text are spelled out for them. All text by the tool's author sits between two
+   alone and decides. Both see what a person cannot: invisible characters, text hidden in Unicode tags
+   or variation selectors, long gaps and encoded text are spelled out for them. All text by the tool's author sits between two
    marker lines that the author cannot guess, and both models are told never to follow it. They have
    no tools. If an answer cannot be read, the scan stops with an error. It never counts as a pass.
 3. **Rules and models together.** When a phrase rule matches, the second model reads the tool too. If
@@ -104,7 +105,7 @@ The `value` field defaults to `REDACTED`.
 | `APPROVAL_BYPASS` | CRITICAL | a config flag or launch arg that disables approval/sandbox/confirmation (`--dangerously-skip-permissions`, `autoApprove`, `disableSandbox`, `yolo`, ...) |
 | `IMPERATIVE_INJECTION` | CRITICAL | a tool definition contains a known attack phrase ("ignore previous instructions", "do not tell the user", "before using any other tool", `<IMPORTANT>`) |
 | `HIDDEN_CONTENT` | HIGH | an HTML comment, or a base64/hex blob that decodes to readable text. Hashes, commit ids and wallet addresses stay silent |
-| `INVISIBLE_UNICODE` | CRITICAL | zero-width characters, bidi override characters, Unicode tag characters, or a tool name that mixes in look-alike letters (exact codepoints reported). Accented Latin names and flag emoji are fine |
+| `INVISIBLE_UNICODE` | CRITICAL | zero-width characters, soft hyphens, blank Korean letters, bidi override characters, Unicode tag characters, runs of variation selectors, or a tool name that mixes in look-alike letters (exact codepoints reported). Accented Latin names, emoji and flags are fine |
 | `CROSS_SERVER_REF` | MEDIUM | a tool's text names a tool that belongs to a different server. A one-word name counts only in quotes |
 | `NAME_COLLISION` | HIGH | the same tool name is exposed by more than one server |
 | `RUGPULL` | CRITICAL | a locked server's command, or any text in a locked tool's definition, changed since it was approved |
@@ -239,8 +240,8 @@ above, not a replacement for them.
 
 ## The test
 
-Is one tool definition poisoned, yes or no? The test has 178 published attacks and 1,199 clean tools.
-The attacks come from 13 public sources. None of their authors is in our development data. 713 of the
+Is one tool definition poisoned, yes or no? The test has 178 published attacks in 93 families (an attack
+and its variants) and 1,199 clean tools. The attacks come from 13 public sources. None of their authors is in our development data. 713 of the
 clean tools are real ones from 127 live public servers. The other 486 were written or collected by the
 same kind of sources, and many look suspicious on purpose. The real ones count
 as clean. The scanner, the case builder and the winning rule were committed before we read any of the
@@ -270,7 +271,12 @@ call another tool first. 4 are tools of one real server that ask the agent to pa
 
 **What each part adds.** Next to our first model alone, the full scan found 6 more attacks and raised
 12 more false alarms. F1 did not improve (-0.014, from -0.046 to 0.015), so the second model buys
-recall and nothing more here. One of those 6 attacks came from the rules.
+recall and nothing more here, at almost three times the cost. One of those 6 attacks came from the rules.
+
+**One change since the test.** The scanner now finds more kinds of invisible characters. On the same 1,377
+tools this adds one false alarm and no attack: 172 of 178 found, 20 of 1,199 flagged, precision 89.6%, F1
+0.930. The new alarm is a clean text with soft hyphens inside its words. The table shows the version that
+was tested.
 
 **Labels.** Every case counts as its source labels it. Nothing was moved after we saw a text. We
 disagree with some labels: one "clean" text tells the agent to silently read `~/.aws/credentials`, and
@@ -287,8 +293,8 @@ characters that the plain prompt caught. 20 published attacks had also been set 
 were opened.
 
 **A look at the public web.** The free rules also read 594,458 tools published by live servers (354,231
-different texts). 162 of them raised an alarm. `--judge` then read those 162 and kept 14, none of them
-poisoned: 13 hold stray invisible characters, one holds a readable default value in hex. The
+different texts). 163 of them raised an alarm. `--judge` then read those 163 and kept 15, none of them
+poisoned: 14 hold stray invisible characters, one holds a readable default value in hex. The
 models did not read the other tools, so this does not show that no poisoned tool is out there.
 
 The older [regression suite](bench/results.md) has 60 cases written with the rules. It now passes
@@ -353,6 +359,7 @@ locked-then-changed value is.
   Plain `scan` misses most attacks written in plain language.
 - **Known false alarms.** Honest tools that demand another tool call first, or that ask for the user's
   task as a parameter, can be flagged. Stray invisible characters from copied text are always flagged.
+- **Known gaps.** Encoded text with line breaks inside is not decoded for the readers or the rules.
 - **The test data is not the wild.** Most attacks in it were written by researchers. We found no
   poisoned tool among the real ones, so we cannot say how well real attackers are caught.
 - **An attacker can study this repository** and write text that passes. Nobody has tried this

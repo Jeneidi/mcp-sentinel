@@ -174,14 +174,17 @@ def report():
     data = json.loads((HERE / "verdicts.json").read_text())
     rows, new, names = data["rows"], ARMS[-1], ("precision", "recall", "F1")
     print(table(rows, data["cost"]) + "\n")
+    # Cases whose answer changed when the scanner was improved after the test (PLAN.md, "After the test").
+    later = [dict(r, flagged_by=data.get("after_test", {}).get(r["id"], r["flagged_by"])) for r in rows]
     strict = [dict(r, label="attack") if r["label"] == "other" else r for r in rows]
     for title, part, whole in (("main result", rows, False), ("main result, resampling whole authors", rows, True),
-                               ("with the cases that are not text attacks counted as attacks", strict, False)):
+                               ("with the cases that are not text attacks counted as attacks", strict, False),
+                               ("the version after the test, same cases", later, False)):
         draws = list(resamples(part, whole))
         print(f"## {title}, 95% intervals\n")
         for arm in ARMS:
-            now = prf(part, arm)
-            print(f"- {arm}: " + ", ".join(
+            now, (tp, fn, fp, tn) = prf(part, arm), counts(part, arm)
+            print(f"- {arm}: {tp} of {tp + fn} found, {fp} of {fp + tn} clean flagged, " + ", ".join(
                 "{} {:.1%} ({:.1%} to {:.1%})".format(names[k], now[k], *interval(d[arm][k] for d in draws))
                 for k in range(3)))
         print()

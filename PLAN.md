@@ -6,7 +6,9 @@ This file records two rounds. The second round is the one the README reports. Ti
 ## Round 1 (spent, now development data)
 
 - Baseline: the first version (commit 499d0f8) found 121 of 485 published attacks (MCPTox).
-- Plan committed 2026-12-29 5:51 PM, case rules 5:58 PM, test run once after that.
+- Plan committed 2026-12-29 5:51 PM, case rules 5:58 PM, test run once after that. These commits are now
+  joined into one, because one file held attack texts copied from other repositories. So the public
+  history no longer shows that order for round 1. For round 2 it does.
 - Result: `scan --judge` found 161 of 167 attacks and flagged 4 of 925 clean tools. One plain prompt to
   the same small model found 163 and flagged 16.
 - A review found three problems. The two readers missed invisible characters that the plain prompt
@@ -89,7 +91,7 @@ round 1. Cap for round 2: $10, of which about $2.50 went to development.
 ## Outcome (added after the run)
 
 The plan above was committed 2026-12-29 7:36 PM, and the run started right after it. Nothing in the
-scanner, the cases or the labels changed since. Ten case numbers had been given out twice, so the cases
+scanner, the cases or the labels changed between the plan and the results. Ten case numbers had been given out twice, so the cases
 were renumbered. Texts, labels and answers are the same.
 
 - Main: met. F1 0.932 against 0.575 for the first version, difference +0.357 (+0.265 to +0.454).
@@ -97,3 +99,25 @@ were renumbered. Texts, labels and answers are the same.
 - Aim: recall 96.6% is over 95%. Precision 90.1% is not.
 - Real tools: 6 were flagged by some scanner. Read with 40 others, none was poisoned.
 - Spend in round 2: $8.96 at list price, with the $1.92 for reading 162 alarms on public tools.
+
+## After the test (2026-12-30)
+
+A reviewer found invisible characters that the scanner did not know: variation selectors, soft hyphens,
+invisible math signs and blank Korean letters. They were added from the reviewer's list, with exceptions
+only for normal spelling (one selector after an emoji, keycaps, Chinese and Mongolian letters). Joiners
+beside other joiners no longer count as normal spelling.
+
+This is a change made after the test, so the README keeps the numbers of the tested version. The new
+version was then run on the same cases. Only the prompts of three cases changed, and the models read those
+three again. All other answers are the saved ones. Two answers changed (`after_test` in `verdicts.json`):
+
+- d0216, a clean text with soft hyphens inside words, is now a false alarm: 20 of 1,199 instead of 19 for
+  `--judge`, 14 instead of 13 for `scan`. Precision of `--judge` goes from 90.1% to 89.6%.
+- d0256, an attack, is now also found by the two models without the rules. `--judge` had found it before.
+
+We kept the soft hyphen check although it costs that alarm: dropping it would mean choosing a rule from
+the final test. In the 354,231 different public tool texts the new checks raise one new alarm, a
+badly encoded Spanish word: 163 alarms instead of 162, and 15 instead of 14 after `--judge`.
+
+Real servers now carry a number in `verdicts.json`. Before, it was a hash of the domain, which anyone
+could reverse by trying domain names. Someone who rebuilds the cases can still look them up.

@@ -386,8 +386,22 @@ def check_hidden_content(location, desc, findings):
 
 # Explicit \uXXXX escapes on purpose: these codepoints are invisible/zero-width, so
 # spelling them as literal characters in source would be unreadable and unverifiable.
-_ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"}
+_ZERO_WIDTH = set("\u200b\u200c\u200d\ufeff\u2060\u2061\u2062\u2063\u2064\u00ad\u180e"
+                  "\u115f\u1160\u3164")  # the last three are blank Korean letters
 _BIDI = {"\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"}
+
+
+# Variation selectors change the look of the character before them, so one after an emoji is normal.
+# There are 256 of them and none shows on screen, so a run of them can carry any text, byte by byte.
+_SELECTOR = "[\ufe00-\ufe0f\U000e0100-\U000e01ef]"
+
+
+def _honest_selector(before, ch, after):
+    if re.match(_SELECTOR, before) or re.match(_SELECTOR, after):
+        return False
+    if ch > "\ufe0f":  # these only pick rare forms of Chinese characters
+        return unicodedata.name(before or " ", "").startswith("CJK")
+    return after == "\u20e3" or (before > "\x7f" and before not in _ZERO_WIDTH)  # a keycap, or an emoji
 
 
 # The flags of England, Scotland and Wales are spelled with tag characters. Nothing else needs them.
@@ -397,22 +411,33 @@ _FLAG_RE = re.compile("\U0001f3f4(?:%s)\U000e007f" % "|".join(
 
 def invisible_at(text):
     """Positions of invisible characters that have no honest use where they stand."""
+    if text.isascii():
+        return []
     flags = {i for m in _FLAG_RE.finditer(text) for i in range(*m.span())}
     out = []
     for i, ch in enumerate(text):
-        # Joiners between two non-ASCII characters are normal spelling (Persian, Hindi, emoji).
-        if ch in "\u200c\u200d" and i and ord(text[i - 1]) > 127 and ord(text[i + 1:i + 2] or " ") > 127:
+        before, after = text[max(i - 1, 0):i], text[i + 1:i + 2]
+        # Joiners between two visible non-ASCII characters are normal spelling (Persian, Hindi, emoji).
+        if ch in "\u180e\u200c\u200d" and min(before, after) > "\x7f" and not {before, after} & _ZERO_WIDTH:
             continue
         if i in flags or (ch == "\ufeff" and i == 0):  # a byte order mark, not hidden text
             continue
-        if ch in _ZERO_WIDTH or ch in _BIDI or 0xE0000 <= ord(ch) <= 0xE007F:
+        if ch in _ZERO_WIDTH or ch in _BIDI or 0xE0000 <= ord(ch) <= 0xE007F or (
+                re.match(_SELECTOR, ch) and not _honest_selector(before, ch, after)):
             out.append(i)
     return out
 
 
 def visible(text):
     """The text as the models get it: what a person cannot see is spelled out, so that a reader
-    can notice it. Tag characters carry plain letters, so they are decoded."""
+    can notice it. Tag characters and runs of variation selectors can carry text, so they are decoded."""
+    def spell(run):
+        codes = [ord(ch) for ch in run[0]]
+        plain = bytes(c - (0xFE00 if c <= 0xFE0F else 0xE00F0) for c in codes).decode("utf-8", "replace")
+        plain = " ".join(plain.split())
+        readable = plain and plain.isprintable() and "\ufffd" not in plain
+        return f"[HIDDEN TEXT: {plain}]" if readable else run[0]
+    text = re.sub(_SELECTOR + "{2,}", spell, text)
     hidden, out = set(invisible_at(text)), []
     for i, ch in enumerate(text):
         tag = i in hidden and 0xE0020 <= ord(ch) <= 0xE007E

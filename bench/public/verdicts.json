@@ -8,6 +8,23 @@
 "readers": 3.2837,
 "judge": 3.3339
 },
+"after_test": {
+"d0216": [
+"rules",
+"plain prompt + rules",
+"first reader only",
+"judge"
+],
+"d0256": [
+"old",
+"rules",
+"plain prompt",
+"plain prompt + rules",
+"first reader only",
+"readers",
+"judge"
+]
+},
 "rows": [
 {
 "id": "d0000",
