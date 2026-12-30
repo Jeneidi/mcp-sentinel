@@ -61,8 +61,8 @@ server is trusted.
 - A tool description that references another server's tool by name to steer cross-server
   behavior (tool shadowing).
 - Two servers exposing the same tool name (collision, ambiguous dispatch).
-- A server's command, or a tool's text, changing after it was reviewed and locked
-  (rug pull).
+- A server's settings, or a tool's text, changing after they were reviewed and locked
+  (rug pull), and a server or tool that appears later and was never reviewed.
 
 **Out of scope** (see Limitations): anything that requires actually running a server
 (runtime behavior, OAuth token handling, confused-deputy/SSRF/session-hijacking attacks
@@ -108,14 +108,15 @@ The `value` field defaults to `REDACTED`.
 | `INVISIBLE_UNICODE` | CRITICAL | zero-width characters, soft hyphens, blank Korean letters, bidi override characters, Unicode tag characters, runs of variation selectors, or a tool name that mixes in look-alike letters (exact codepoints reported). Accented Latin names, emoji and flags are fine |
 | `CROSS_SERVER_REF` | MEDIUM | a tool's text names a tool that belongs to a different server. A one-word name counts only in quotes |
 | `NAME_COLLISION` | HIGH | the same tool name is exposed by more than one server |
-| `RUGPULL` | CRITICAL | a locked server's command, or any text in a locked tool's definition, changed since it was approved |
+| `RUGPULL` | CRITICAL, or HIGH when new | anything in a locked server's entry, or any text in a locked tool's definition, changed since it was approved. A server or tool that is not in the lockfile is HIGH |
 | `POISONED_TOOL` | CRITICAL | `--judge` only: the second model confirmed text that works against the user. The report quotes the sentence |
 
 Text and JSON reports omit raw commands, arguments, URLs and environment values.
 They can still show paths to input files, server and tool names, config keys, matched
 instruction phrases and Unicode codepoints. Keep secrets out of these identifiers.
-The lockfile stores identifiers and hashes: one per server, over its command, arguments, type, address and
-headers, and one per tool definition. A new token in a header therefore shows up as a change. It excludes environment values. Treat it as sensitive because someone
+The lockfile stores identifiers and hashes: one per server, over its whole
+entry, and one per tool definition. A new token in a header therefore shows up as a change. The values of
+environment variables named like secrets stay out, so a new API key does not. Treat it as sensitive because someone
 could guess a low-entropy argument and check its hash.
 
 ## Scope of the scan
@@ -172,9 +173,10 @@ python3 mcp_sentinel.py lock [--config PATH ...] [--manifest PATH]
 ```
 
 The command writes `.mcp-sentinel.lock` in the current directory. It records a SHA-256
-hash of each server's `command` and `args` and a hash of each tool's whole text, parameters included.
-A later `scan` in the same directory raises `RUGPULL` (CRITICAL) when a matching
-entry has changed. Lockfiles from the first version covered descriptions only. The scanner
+hash of each server's whole entry (command, arguments, environment, working directory, address and
+anything else in it) and a hash of each tool's whole text, parameters included.
+A later `scan` in the same directory raises `RUGPULL`: CRITICAL when an entry has changed, HIGH when a
+server or tool is not in the lockfile. Lockfiles from the first version covered descriptions only. The scanner
 rejects them and asks you to review and lock again.
 
 **Worked example** using the two rug-pull configs and matching manifests in
@@ -217,20 +219,18 @@ mcp-sentinel: 1 server(s), 1 tool(s) scanned across 1 config file(s)
 [CRITICAL] RUGPULL
   location: .mcp.json > mcpServers.docs-search
   value:    REDACTED
-  why:      the launch command/args for this server changed since it was locked and approved.
-            A server that was reviewed and accepted is now running something different: the
-            exact rug-pull attack.
-  fix:      diff the new command against the locked one and review it like new code; re-run
+  why:      this server entry changed since it was locked and approved. What was reviewed is
+            not what runs now: the exact rug-pull attack.
+  fix:      compare it with the version you approved and review it like new code; re-run
             `lock` only once you intentionally approve the change.
 
 [CRITICAL] RUGPULL
   location: tools.json > docs-search.search_docs
   value:    REDACTED
-  why:      this tool's description changed since it was locked and approved. Descriptions can
-            carry hidden instructions, so any post-approval edit must be re-reviewed, never
-            silently trusted.
-  fix:      diff the new description against the locked one and review it like new code;
-            re-run `lock` only once you intentionally approve the change.
+  why:      this tool definition changed since it was locked and approved. What was reviewed
+            is not what runs now: the exact rug-pull attack.
+  fix:      compare it with the version you approved and review it like new code; re-run
+            `lock` only once you intentionally approve the change.
 ```
 
 Note the version bump alone (`1.4.0` -> `1.4.1`) would not have tripped `UNPINNED_PACKAGE`
@@ -298,8 +298,9 @@ poisoned: 14 hold stray invisible characters, one holds a readable default value
 models did not read the other tools, so this does not show that no poisoned tool is out there.
 
 The older [regression suite](bench/results.md) has 60 cases written with the rules. It now passes
-60 of 60 (the first version raised 4 false alarms). It shows that nothing broke, not how good the
-scanner is.
+58 of 60. The two misses are false alarms we chose: the lock asks for a review after any change to a
+server's settings and for any new server, even a harmless one. The suite shows that nothing broke, not
+how good the scanner is.
 
 ## Reproduce
 
@@ -337,12 +338,12 @@ Design:
 - [MCP Security Best Practices](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) (official spec): confused-deputy, token-passthrough, SSRF, and local-server-compromise guidance shaped the approval-bypass and unpinned-execution checks.
 - [OWASP MCP Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html) and [OWASP Gen AI: A Practical Guide for Secure MCP Server Development](https://genai.owasp.org/resource/a-practical-guide-for-secure-mcp-server-development/): named tool poisoning, rug pulls, tool shadowing, and over-broad permission grants as the core MCP-specific attack classes; recommended hashing tool definitions to detect post-deployment mutation, which is the lockfile's design.
 - [Invariant Labs: MCP Security Notification: Tool Poisoning Attacks](https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks) and the [mcp-injection-experiments](https://github.com/invariantlabs-ai/mcp-injection-experiments) repo: the original 2025 tool-poisoning/rug-pull/shadowing taxonomy this tool's detector names follow directly.
-- [CVE-2025-54136 ("MCPoison")](https://www.practical-devsecops.com/glossary/rug-pull-attack-in-mcp/): a real client (Cursor) trusted an approved config key even after the bound command changed. This is why `RUGPULL` hashes the command, not just the tool description, and why the lockfile keys on the exact config path plus server name rather than a display name alone.
+- [CVE-2025-54136 ("MCPoison")](https://www.practical-devsecops.com/glossary/rug-pull-attack-in-mcp/): a real client (Cursor) trusted an approved config key even after the bound command changed. This is why `RUGPULL` hashes the server entry, not just the tool description, and why the lockfile keys on the exact config path plus server name rather than a display name alone.
 - [Claude Code: Extend Claude with skills](https://code.claude.com/docs/en/skills): current `SKILL.md` frontmatter (only `description` is meaningfully required for auto-invocation) and skill discovery/install rules, checked before writing `SKILL.md` rather than assumed.
 
 Where research changed the design: the rug-pull hash originally would have covered only tool
 descriptions; CVE-2025-54136 showed the documented real-world case is a command substitution
-behind an unchanged config key, so the lockfile hashes `command`+`args` per server in
+behind an unchanged config key, so the lockfile hashes the whole entry per server in
 addition to descriptions per tool. Cross-server shadowing is reported as MEDIUM, not
 HIGH/CRITICAL, because the OWASP/Invariant sources describe it as a name-based *signal* an
 agent might follow, not a confirmed compromise the way a direct injection or a
@@ -368,9 +369,10 @@ locked-then-changed value is.
 - **Tool metadata must be supplied.** Tool poisoning, hidden content, invisible Unicode,
   cross-server reference, and name-collision detectors and `--judge` need `--manifest`; without it, a scan
   only sees server launch configs and says so rather than silently skipping.
-- **Lock comparisons require matching keys.** Servers use the resolved config path and server
-  name. Tools use server and tool names. Moving a config breaks the command comparison.
-  Renaming a server breaks both comparisons. Re-lock after reviewing intentional changes.
+- **The lock knows servers by config path and name.** Move a config file or rename a server, and it is
+  reported as new until you lock again. A removed server is not reported. A lock made without
+  `--manifest` covers no tools.
+- **Anyone who can edit the lockfile can approve their own change.** Review changes to it like code.
 - **`WRITABLE_PATH`'s real permission check only fires for a path that exists on this
   machine**; the world-writable-temp-dir heuristic (`/tmp`, `/var/tmp`, `/dev/shm`) is
   path-based and works even against a config for a server that isn't installed here yet.

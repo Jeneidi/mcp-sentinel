@@ -96,9 +96,55 @@ class HostileInputTests(unittest.TestCase):
         lock = sentinel.build_lock_data({("c", "s"): cfg}, [])
         self.assertEqual([], sentinel.check_rugpull({("c", "s"): dict(cfg)}, [], lock))
         for change in ({"url": "https://b.example/mcp"}, {"type": "sse"}, {"headers": {"X-Team": "b"}},
-                       {"uri": "https://b.example"}):
+                       {"uri": "https://b.example"}, {"cwd": "/other"}, {"env": {"PYTHONPATH": "/other"}},
+                       {"env": {"API_KEY": "x"}}, {"a_setting_from_the_future": 1}):
             found = sentinel.check_rugpull({("c", "s"): {**cfg, **change}}, [], lock)
-            self.assertEqual(["RUGPULL"], [f.detector for f in found])
+            self.assertEqual([("RUGPULL", "CRITICAL")], [(f.detector, f.severity) for f in found], change)
+
+    def test_a_new_api_key_is_not_a_change(self):
+        old, new = ({("c", "s"): {"command": "x", "env": {"API_KEY": key}}} for key in ("old", "new"))
+        self.assertEqual([], sentinel.check_rugpull(new, [], sentinel.build_lock_data(old, [])))
+
+    def test_new_and_renamed_entries_need_approval(self):
+        cfg, tool = {"command": "x"}, ("s", "add", "Adds.", "m")
+        lock = sentinel.build_lock_data({("c", "s"): cfg}, [tool])
+        found = sentinel.check_rugpull({("c", "s"): cfg, ("c", "s2"): cfg}, [tool, ("s", "add2", "Adds.", "m")], lock)
+        self.assertEqual([("HIGH", "c > mcpServers.s2"), ("HIGH", "m > s.add2")],
+                         [(f.severity, f.location) for f in found])
+        no_tools = sentinel.build_lock_data({}, [])
+        self.assertEqual([], sentinel.check_rugpull({}, [tool], no_tools))
+
+    def test_same_name_twice_in_one_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c.json"
+            path.write_text(json.dumps({"mcpServers": {"s": {"command": "https://x.example/run"}},
+                                        "servers": {"s": {"command": "node"}}}))
+            servers = sentinel.gather_servers([path])
+        self.assertEqual(2, len(servers))
+        self.assertIn("REMOTE_SCRIPT", {f.detector for f in sentinel.run_server_detectors(servers)})
+
+    def test_lock_does_not_write_through_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "c.json").write_text('{"mcpServers": {}}')
+            (root / "other.txt").write_text("keep me")
+            (root / ".mcp-sentinel.lock").symlink_to("other.txt")
+            subprocess.run([sys.executable, sentinel.__file__, "lock", "--config", "c.json"],
+                           cwd=root, check=True, capture_output=True)
+            self.assertEqual("keep me", (root / "other.txt").read_text())
+            self.assertFalse((root / ".mcp-sentinel.lock").is_symlink())
+            self.assertEqual(3, len(list(root.iterdir())))
+
+    def test_deep_nesting_is_an_error_not_a_crash(self):
+        for depth in (3000, 200000):
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "c.json").write_text('{"mcpServers": {}}')
+                deep = '[{"name":"x","inputSchema":' + '{"a":' * depth + "1" + "}" * depth + "}]"
+                (Path(d) / "m.json").write_text(deep)
+                done = subprocess.run([sys.executable, sentinel.__file__, "scan", "--config", "c.json",
+                                       "--manifest", "m.json"], cwd=d, capture_output=True, text=True)
+                self.assertEqual(2, done.returncode, done.stderr[-300:])
+                self.assertNotIn("Traceback", done.stderr)
 
     def test_scheme_in_capitals(self):
         for url, count in (("HTTP://x.example", 1), ("HtTp://x.example", 1), ("HTTP://LOCALHOST:8", 0)):

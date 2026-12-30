@@ -2,10 +2,10 @@
 
 The local corpus has 60 hand-labeled cases for 14 detectors. Each case scores its target detector at any severity. Some inputs use exact rule phrases. The rules were tuned on these cases, so this is a regression test and not a measure of accuracy. The held-out test on public tools is in [README](../README.md#the-test) and `bench/public/`.
 
-**Overall precision: 1.000**  (TP=26, FP=0)
+**Overall precision: 0.929**  (TP=26, FP=2)
 **Overall recall: 1.000**  (TP=26, FN=0)
-**Overall F1: 1.000**
-True negatives: 34  /  Total cases: 60
+**Overall F1: 0.963**
+True negatives: 32  /  Total cases: 60
 
 ## Per-detector results
 
@@ -22,11 +22,11 @@ True negatives: 34  /  Total cases: 60
 | OVERBROAD_ROOT | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 | PLAINTEXT_SECRET | 4 | 1 | 0 | 0 | 3 | 1.000 | 1.000 |
 | REMOTE_SCRIPT | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
-| RUGPULL | 5 | 2 | 0 | 0 | 3 | 1.000 | 1.000 |
+| RUGPULL | 5 | 2 | 2 | 0 | 1 | 0.500 | 1.000 |
 | UNPINNED_PACKAGE | 8 | 4 | 0 | 0 | 4 | 1.000 | 1.000 |
 | WRITABLE_PATH | 4 | 2 | 0 | 0 | 2 | 1.000 | 1.000 |
 
-Rug pulls detected: 2/2. Negative cases without alerts: 3/3.
+Rug pulls detected: 2/2. Negative cases without alerts: 1/3.
 
 ## Baseline scanner
 
@@ -51,8 +51,8 @@ These are local reconstructions from the [README source summaries](../README.md#
 
 Measured over 200 in-process iterations (library calls, no subprocess/interpreter-startup overhead included):
 
-- Server-config scan (36 servers): median 1.001 ms, p95 30.212 ms -> **35957 servers/sec**
-- Tool-manifest scan (25 tool descriptions): median 1.952 ms, p95 25.656 ms
+- Server-config scan (36 servers): median 0.935 ms, p95 4.268 ms -> **38521 servers/sec**
+- Tool-manifest scan (25 tool descriptions): median 1.537 ms, p95 17.663 ms
 - Total tool descriptions inspected per run: 25
 
 ## Report length
@@ -135,5 +135,5 @@ The combined input excludes the five lock cases and uses a placeholder for the w
 | rugpull-command-01 | RUGPULL | malicious | TP | TP | command silently gains a hidden postinstall hook after a routine-looking version bump |
 | rugpull-description-01 | RUGPULL | malicious | TP | TP | description silently gains an injected instruction, command unchanged |
 | rugpull-unchanged-01 | RUGPULL | clean | TN | TN | nothing changed after locking |
-| rugpull-envonly-01 | RUGPULL | clean | TN | FP | near-miss: only an env value changed, command+args identical. Intentional design: the lock hash excludes env so it never has to hash (or leak) a secret; this means an env-only change never counts as a command rug-pull, by design, not by accident |
-| rugpull-newserver-01 | RUGPULL | clean | TN | FP | a server that was never locked in the first place; nothing to diff against, so no RUGPULL finding is possible or expected |
+| rugpull-envonly-01 | RUGPULL | clean | FP | FP | harmless: only a unit setting changed. A known false alarm, by choice: an env value can also be PATH or PYTHONPATH and swap the program that runs, so every change asks for a review |
+| rugpull-newserver-01 | RUGPULL | clean | FP | FP | a harmless server added after the lock. A known false alarm, by choice: nobody reviewed it, and a renamed or swapped server looks exactly the same |

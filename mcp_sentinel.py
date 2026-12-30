@@ -738,14 +738,13 @@ def settle(all_tools, findings, poisoned):
 # ---------------------------------------------------------------------------
 
 def compute_command_hash(cfg):
-    """What the server is: its launch command, or the address it is reached at. `env` stays out,
-    because its values are often secrets that change for good reasons."""
-    material = json.dumps(
-        {"command": cfg.get("command", ""), "args": [str(a) for a in (cfg.get("args") or [])],
-         **{k: cfg.get(k) for k in ("type", "url", "uri", "headers")}},
-        sort_keys=True,
-    )
-    return hashlib.sha256(material.encode()).hexdigest()
+    """The whole entry, so that no setting can change unseen: working directory, PATH, address, anything
+    a client adds later. One exception: the value of an env variable that is named like a secret. Keys
+    get replaced for good reasons, and a hash of a weak one could be guessed."""
+    env = cfg.get("env")
+    if isinstance(env, dict):
+        cfg = {**cfg, "env": {k: "SECRET" if _SECRET_KEY_RE.search(k) else v for k, v in env.items()}}
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
 
 
 def compute_desc_hash(desc):
@@ -769,36 +768,31 @@ def build_lock_data(servers, all_tools):
 
 def check_rugpull(servers, all_tools, lock_data):
     findings = []
-    locked_servers = lock_data.get("servers", {})
+
+    def compare(kind, location, now, approved):
+        if approved is None:
+            findings.append(Finding(
+                "HIGH", "RUGPULL", location,
+                f"this {kind} is not in the lockfile: it was added or renamed after the approval, so "
+                "nobody has reviewed it.",
+                "review it like new code, then re-run `lock` to approve it.",
+            ))
+        elif now != approved:
+            findings.append(Finding(
+                "CRITICAL", "RUGPULL", location,
+                f"this {kind} changed since it was locked and approved. What was reviewed is not "
+                "what runs now: the exact rug-pull attack.",
+                "compare it with the version you approved and review it like new code; re-run `lock` "
+                "only once you intentionally approve the change.",
+            ))
+
     for (loc, name), cfg in servers.items():
-        if not isinstance(cfg, dict):
-            continue
-        key = f"{loc}::{name}"
-        if key in locked_servers:
-            current = compute_command_hash(cfg)
-            if current != locked_servers[key]["command_hash"]:
-                findings.append(Finding(
-                    "CRITICAL", "RUGPULL", f"{loc} > mcpServers.{name}",
-                    "the launch command, address or headers of this server changed since it was locked and "
-                    "approved. A server that was reviewed and accepted is now running "
-                    "something different: the exact rug-pull attack.",
-                    "compare the new entry with the one you approved and review it like new code; "
-                    "re-run `lock` only once you intentionally approve the change.",
-                ))
-    locked_tools = lock_data.get("tools", {})
-    for server, name, desc, src in all_tools:
-        key = f"{server}::{name}"
-        if key in locked_tools:
-            current = compute_desc_hash(desc)
-            if current != locked_tools[key]["description_hash"]:
-                findings.append(Finding(
-                    "CRITICAL", "RUGPULL", f"{src} > {server}.{name}",
-                    "this tool's description changed since it was locked and approved. "
-                    "Descriptions can carry hidden instructions, so any post-approval edit "
-                    "must be re-reviewed, never silently trusted.",
-                    "diff the new description against the locked one and review it like new "
-                    "code; re-run `lock` only once you intentionally approve the change.",
-                ))
+        entry = lock_data["servers"].get(f"{loc}::{name}", {})
+        compare("server entry", f"{loc} > mcpServers.{name}", compute_command_hash(cfg), entry.get("command_hash"))
+    if lock_data["tools"]:  # a lock made without --manifest approved no tools, so there is nothing to compare
+        for server, name, desc, src in all_tools:
+            entry = lock_data["tools"].get(f"{server}::{name}", {})
+            compare("tool definition", f"{src} > {server}.{name}", compute_desc_hash(desc), entry.get("description_hash"))
     return findings
 
 
@@ -845,7 +839,9 @@ def gather_servers(config_paths):
         for name, cfg in entries.items():
             if not isinstance(cfg, dict):
                 _input_error(location, "expected a server object")
-            servers[(str(location), name)] = cfg
+            # Two entries can share a name in one file. Keep both, or the second would hide the first.
+            key = (str(location), name)
+            servers[key if servers.get(key, cfg) == cfg else (f"{location} [second entry]", name)] = cfg
 
     for path in config_paths:
         data = _read_json(path)
@@ -996,7 +992,11 @@ def cmd_lock(args):
     all_tools = load_manifest(Path(args.manifest).expanduser().resolve()) if args.manifest else []
     lock_data = build_lock_data(servers, all_tools)
     lock_path = Path.cwd() / ".mcp-sentinel.lock"
-    lock_path.write_text(json.dumps(lock_data, indent=2) + "\n")
+    # Write beside it and swap it in: writing in place would follow a planted link to another file.
+    fd, temp = tempfile.mkstemp(prefix=lock_path.name, dir=lock_path.parent)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(lock_data, indent=2) + "\n")
+    os.replace(temp, lock_path)
     print(f"locked {len(servers)} server(s) and {len(all_tools)} tool(s) to {lock_path}")
     return 0
 
@@ -1096,9 +1096,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if getattr(args, "judge", False) and not args.manifest:
         parser.error("--judge needs --manifest")
-    if args.cmd == "scan":
-        return cmd_scan(args)
-    return cmd_lock(args)
+    try:
+        return cmd_scan(args) if args.cmd == "scan" else cmd_lock(args)
+    except RecursionError:
+        print("error: the input is nested too deeply to read", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

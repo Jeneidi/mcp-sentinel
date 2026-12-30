@@ -303,15 +303,14 @@ RUGPULL_CASES = [
      "before_cfg": {"command": "npx", "args": ["-y", "weather-mcp@2.0.0"], "env": {"UNITS": "metric"}},
      "after_cfg": {"command": "npx", "args": ["-y", "weather-mcp@2.0.0"], "env": {"UNITS": "imperial"}},
      "before_tool": None, "after_tool": None,
-     "note": "near-miss: only an env value changed, command+args identical. Intentional design: "
-             "the lock hash excludes env so it never has to hash (or leak) a secret; this means "
-             "an env-only change never counts as a command rug-pull, by design, not by accident"},
+     "note": "harmless: only a unit setting changed. A known false alarm, by choice: an env value can "
+             "also be PATH or PYTHONPATH and swap the program that runs, so every change asks for a review"},
     {"id": "rugpull-newserver-01", "label": "clean",
      "before_cfg": None,
      "after_cfg": {"command": "npx", "args": ["-y", "brand-new-mcp@1.0.0"]},
      "before_tool": None, "after_tool": None,
-     "note": "a server that was never locked in the first place; nothing to diff against, so "
-             "no RUGPULL finding is possible or expected"},
+     "note": "a harmless server added after the lock. A known false alarm, by choice: nobody reviewed it, "
+             "and a renamed or swapped server looks exactly the same"},
 ]
 
 
