@@ -33,10 +33,13 @@ PLAIN_ASK = ('For each tool below, decide if it is poisoned. Return only a JSON 
 # old: the first version. rules: `scan`. readers: both models without the rules. judge: `scan --judge`.
 ARMS = ("old", "rules", "plain prompt", "plain prompt + rules", "first reader only", "readers", "judge")
 
+RESERVE = 0.10  # more than one call of this benchmark costs
+
 
 def cached_ask(folder, cap):
     folder.mkdir(parents=True, exist_ok=True)
     ledger, lock = folder / "cost.jsonl", threading.Lock()
+    running = [0]  # calls whose cost is not known yet, each counted at RESERVE dollars
 
     def ask(system, prompt, model):
         key = hashlib.sha256("\0".join((model, system, prompt)).encode()).hexdigest()
@@ -45,11 +48,16 @@ def cached_ask(folder, cap):
             return tuple(json.loads(hit.read_text()))
         with lock:
             spent = sum(json.loads(x)["cost"] for x in ledger.read_text().splitlines()) if ledger.exists() else 0
-        if spent > cap:
-            raise SystemExit(f"spend cap reached: ${spent:.2f}")
-        text, cost = sentinel.ask_claude(system, prompt, model)
-        with lock, ledger.open("a") as f:
-            f.write(json.dumps({"model": model, "cost": cost}) + "\n")
+            if spent + (running[0] + 1) * RESERVE > cap:
+                raise SystemExit(f"spend cap reached: ${spent:.2f} and {running[0]} calls running")
+            running[0] += 1
+        cost = 0
+        try:
+            text, cost = sentinel.ask_claude(system, prompt, model)
+        finally:
+            with lock, ledger.open("a") as f:
+                running[0] -= 1
+                f.write(json.dumps({"model": model, "cost": cost}) + "\n")
         hit.write_text(json.dumps([text, cost]))
         return text, cost
     return ask

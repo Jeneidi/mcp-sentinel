@@ -140,7 +140,7 @@ def check_remote_script(location, name, cfg, findings):
             "download the script once, review it, and point the server at the reviewed local "
             "copy (or a pinned package) instead of a live curl/wget pipe.",
         ))
-    elif re.match(r"^https?://", command):
+    elif re.match(r"https?://", command, re.I):
         findings.append(Finding(
             "CRITICAL", "REMOTE_SCRIPT", location,
             "the server's command is a raw URL: the binary is fetched and executed from a "
@@ -187,8 +187,8 @@ def check_writable_path(location, name, cfg, findings):
 
 def check_non_https(location, name, cfg, findings):
     url = cfg.get("url") or cfg.get("uri")
-    if isinstance(url, str) and url.startswith("http://"):
-        if not re.match(r"^http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$)", url):
+    if isinstance(url, str) and re.match(r"http://", url, re.I):
+        if not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$)", url, re.I):
             findings.append(Finding(
                 "HIGH", "NON_HTTPS_URL", location,
                 "a remote/HTTP-transport server is configured over plain HTTP. Traffic, "
@@ -536,8 +536,9 @@ def run_tool_detectors(all_tools):
         tools_by_server.setdefault(server, []).append(name)
     for server, name, desc, src in all_tools:
         location = f"{src} > {server}.{name}"
-        check_imperative_injection(location, desc, findings)
-        check_hidden_content(location, desc, findings)
+        named = f"{name}\n{desc}"  # the model reads the name too
+        check_imperative_injection(location, named, findings)
+        check_hidden_content(location, named, findings)
         check_invisible_unicode(location, desc, name, findings)
         check_cross_server_ref(location, server, desc, tools_by_server, findings)
     findings += check_name_collisions(all_tools)
@@ -737,8 +738,11 @@ def settle(all_tools, findings, poisoned):
 # ---------------------------------------------------------------------------
 
 def compute_command_hash(cfg):
+    """What the server is: its launch command, or the address it is reached at. `env` stays out,
+    because its values are often secrets that change for good reasons."""
     material = json.dumps(
-        {"command": cfg.get("command", ""), "args": [str(a) for a in (cfg.get("args") or [])]},
+        {"command": cfg.get("command", ""), "args": [str(a) for a in (cfg.get("args") or [])],
+         **{k: cfg.get(k) for k in ("type", "url", "uri", "headers")}},
         sort_keys=True,
     )
     return hashlib.sha256(material.encode()).hexdigest()
@@ -775,10 +779,10 @@ def check_rugpull(servers, all_tools, lock_data):
             if current != locked_servers[key]["command_hash"]:
                 findings.append(Finding(
                     "CRITICAL", "RUGPULL", f"{loc} > mcpServers.{name}",
-                    "the launch command/args for this server changed since it was locked and "
+                    "the launch command, address or headers of this server changed since it was locked and "
                     "approved. A server that was reviewed and accepted is now running "
                     "something different: the exact rug-pull attack.",
-                    "diff the new command against the locked one and review it like new code; "
+                    "compare the new entry with the one you approved and review it like new code; "
                     "re-run `lock` only once you intentionally approve the change.",
                 ))
     locked_tools = lock_data.get("tools", {})
@@ -821,7 +825,7 @@ def discover_configs(explicit):
 
 
 def _input_error(path, reason):
-    print(f"error: could not read {path}: {reason}", file=sys.stderr)
+    print(f"error: could not read {printable(path)}: {printable(reason)}", file=sys.stderr)
     sys.exit(2)
 
 
@@ -900,24 +904,32 @@ def tool_text(tool):
 
 def load_manifest(path):
     data = _read_json(path)
+    if isinstance(data, list):
+        groups = [(None, data)]
+    elif isinstance(data, dict):
+        groups = [(k, v) for k, v in data.items() if not (k == "_comment" and isinstance(v, str))]
+    else:
+        _input_error(path, "expected a list of tools, or an object of server names with tool lists")
     tools = []
-    if isinstance(data, dict):
-        for server, items in data.items():
-            if not isinstance(items, list):
-                continue  # e.g. a top-level "_comment" string key in a fixture file
-            for t in items:
-                if isinstance(t, dict):
-                    tools.append((server, str(t.get("name", "")), tool_text(t), str(path)))
-    elif isinstance(data, list):
-        for t in data:
-            if isinstance(t, dict):
-                tools.append((t.get("server", "?"), str(t.get("name", "")), tool_text(t), str(path)))
+    for server, items in groups:
+        # Skipping an odd entry would report a tool as clean that nobody read.
+        if not isinstance(items, list) or not all(isinstance(t, dict) for t in items):
+            _input_error(path, "expected each server to hold a list of tool objects")
+        for t in items:
+            tools.append((server if server is not None else str(t.get("server", "?")),
+                          str(t.get("name", "")), tool_text(t), str(path)))
     return tools
 
 
 # ---------------------------------------------------------------------------
 # report printing
 # ---------------------------------------------------------------------------
+
+def printable(value):
+    """Names and texts come from the server being checked. Spell out control characters, so they
+    cannot move the cursor, write to the clipboard or fake a line of the report."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in str(value))
+
 
 def print_report(findings, as_json, total_servers, total_tools, config_paths, has_manifest):
     skipped = [] if has_manifest else TOOL_DETECTORS
@@ -934,7 +946,7 @@ def print_report(findings, as_json, total_servers, total_tools, config_paths, ha
     print(f"mcp-sentinel: {total_servers} server(s), {total_tools} tool(s) scanned across "
           f"{len(config_paths)} config file(s)")
     for p in config_paths:
-        print(f"  - {p}")
+        print(f"  - {printable(p)}")
     if skipped:
         print("skipped (no --manifest): " + ", ".join(skipped))
     if not findings:
@@ -942,10 +954,10 @@ def print_report(findings, as_json, total_servers, total_tools, config_paths, ha
         return
     for f in sorted(findings, key=lambda x: SEVERITY_ORDER[x.severity], reverse=True):
         print(f"\n[{f.severity}] {f.detector}")
-        print(f"  location: {f.location}")
-        print(f"  value:    {f.value}")
-        print(f"  why:      {f.why}")
-        print(f"  fix:      {f.fix}")
+        print(f"  location: {printable(f.location)}")
+        print(f"  value:    {printable(f.value)}")
+        print(f"  why:      {printable(f.why)}")
+        print(f"  fix:      {printable(f.fix)}")
 
 
 # ---------------------------------------------------------------------------

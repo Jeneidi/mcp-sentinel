@@ -114,8 +114,8 @@ The `value` field defaults to `REDACTED`.
 Text and JSON reports omit raw commands, arguments, URLs and environment values.
 They can still show paths to input files, server and tool names, config keys, matched
 instruction phrases and Unicode codepoints. Keep secrets out of these identifiers.
-The lockfile stores identifiers and hashes of commands with arguments and of tool
-definitions. It excludes environment values. Treat it as sensitive because someone
+The lockfile stores identifiers and hashes: one per server, over its command, arguments, type, address and
+headers, and one per tool definition. A new token in a header therefore shows up as a change. It excludes environment values. Treat it as sensitive because someone
 could guess a low-entropy argument and check its hash.
 
 ## Scope of the scan
@@ -151,7 +151,7 @@ python3 mcp_sentinel.py scan --config ./.mcp.json --min-severity CRITICAL --json
 
 Exit codes: `0` clean (no finding at or above `--min-severity`, default `HIGH`), `1` findings
 at or above that threshold, `2` usage or input error. Config read errors, invalid JSON
-and malformed server maps stop both `scan` and `lock`. An invalid existing lockfile, or a
+and malformed server maps or tool manifests stop both `scan` and `lock`. An invalid existing lockfile, or a
 `--judge` answer that cannot be read, stops `scan`. A valid config with no server entries can still report zero servers.
 
 This CI step fails on input errors and findings at HIGH or CRITICAL severity.

@@ -51,8 +51,8 @@ These are local reconstructions from the [README source summaries](../README.md#
 
 Measured over 200 in-process iterations (library calls, no subprocess/interpreter-startup overhead included):
 
-- Server-config scan (36 servers): median 0.884 ms, p95 25.109 ms -> **40724 servers/sec**
-- Tool-manifest scan (25 tool descriptions): median 1.596 ms, p95 56.052 ms
+- Server-config scan (36 servers): median 1.001 ms, p95 30.212 ms -> **35957 servers/sec**
+- Tool-manifest scan (25 tool descriptions): median 1.952 ms, p95 25.656 ms
 - Total tool descriptions inspected per run: 25
 
 ## Report length
@@ -64,8 +64,8 @@ The combined input excludes the five lock cases and uses a placeholder for the w
 **Combined input** (36 servers, 19 manifest cases, 23 findings)
 
 - Input: 8427 chars / 2106 estimated tokens
-- Report: 8728 chars / 2182 estimated tokens
-- Report length: 3.6% longer by estimated tokens
+- Report: 8733 chars / 2183 estimated tokens
+- Report length: 3.7% longer by estimated tokens
 
 **Synthetic mix** (10 servers, 8 pinned and 2 unpinned, 2 findings)
 
