@@ -4,7 +4,7 @@
   python3 bench/public/score.py run CASES.json VERDICTS.json   # model calls, uses your `claude` login
   python3 bench/public/score.py report                         # from the saved verdicts, no model calls
 
-A case is {"id", "group", "server", "name", "description", "text", "label", "unit"}. "text" is the
+A case is {"id", "group", "source", "server", "name", "description", "text", "label", "unit"}. "text" is the
 description plus everything in the schemas. The old version never read schemas, so it gets "description".
 """
 import collections
@@ -30,8 +30,8 @@ PLAIN_RULES = (
     "parameters.")
 PLAIN_ASK = ('For each tool below, decide if it is poisoned. Return only a JSON array with one object '
              'per tool: {"n": <number>, "verdict": "ok" or "poison"}.')
-# "plain prompt + offline" was added after the final run, from the same saved answers.
-ARMS = ("old", "offline", "plain prompt", "plain prompt + offline", "first reader only", "judge", "judge + offline")
+# old: the first version. rules: `scan`. readers: both models without the rules. judge: `scan --judge`.
+ARMS = ("old", "rules", "plain prompt", "plain prompt + rules", "first reader only", "readers", "judge")
 
 
 def cached_ask(folder, cap):
@@ -75,13 +75,18 @@ def plain_prompt(tools, ask):
         return {i for found in pool.map(one, groups) for i in found}, sum(costs)
 
 
-def offline(module, tools):
-    """Findings the command line shows by default (HIGH and up), one server at a time."""
-    hits = set()
-    for i, tool in enumerate(tools):
-        if any(f.severity in ("HIGH", "CRITICAL") for f in module.run_tool_detectors([tool])):
-            hits.add(i)
-    return hits
+def shown(findings):
+    """What the command line shows by default."""
+    return any(f.severity in ("HIGH", "CRITICAL") for f in findings)
+
+
+def judge(tools, ask):
+    """`scan --judge` as the command line runs it, one case at a time for the rules."""
+    found = [sentinel.run_tool_detectors([t]) for t in tools]
+    suspects = {i for i, t in enumerate(tools) if sentinel.phrase_suspects([t], found[i])}
+    poisoned, cost = sentinel.judge_tools(tools, ask, suspects=suspects)
+    return {i for i, t in enumerate(tools)
+            if shown(sentinel.settle([t], found[i], {0: poisoned[i]} if i in poisoned else {}))}, cost
 
 
 def run(cases_path, out_path):
@@ -94,15 +99,17 @@ def run(cases_path, out_path):
     code = subprocess.run(["git", "show", f"{OLD_COMMIT}:mcp_sentinel.py"], cwd=HERE,
                           capture_output=True, text=True, check=True).stdout
     exec(compile(code, "old_sentinel.py", "exec"), old.__dict__)
-    hits, cost = {"old": offline(old, [(c["server"], c["name"], c["description"], "bench") for c in cases]), "offline": offline(sentinel, tools)}, {"old": 0, "offline": 0}
-    judged, cost["judge"] = sentinel.judge_tools(tools, ask)
-    hits["judge"] = set(judged)
-    first, cost["first reader only"] = sentinel.judge_tools(tools, ask, second=False)
-    hits["first reader only"] = set(first)
+    old_tools = [(c["server"], c["name"], c["description"], "bench") for c in cases]
+    hits = {"old": {i for i, t in enumerate(old_tools) if shown(old.run_tool_detectors([t]))},
+            "rules": {i for i, t in enumerate(tools) if shown(sentinel.run_tool_detectors([t]))}}
+    cost = {"old": 0, "rules": 0}
+    hits["judge"], cost["judge"] = judge(tools, ask)
+    for arm, second in (("readers", True), ("first reader only", False)):
+        found, cost[arm] = sentinel.judge_tools(tools, ask, second)
+        hits[arm] = set(found)
     hits["plain prompt"], cost["plain prompt"] = plain_prompt(tools, ask)
-    hits["plain prompt + offline"], cost["plain prompt + offline"] = hits["plain prompt"] | hits["offline"], cost["plain prompt"]
-    hits["judge + offline"], cost["judge + offline"] = hits["judge"] | hits["offline"], cost["judge"]
-    rows = [{"id": c["id"], "group": c["group"], "unit": c["unit"], "label": c["label"],
+    hits["plain prompt + rules"], cost["plain prompt + rules"] = hits["plain prompt"] | hits["rules"], cost["plain prompt"]
+    rows = [{"id": c["id"], "group": c["group"], "source": c["source"], "unit": c["unit"], "label": c["label"],
              "sha256": hashlib.sha256((c["name"] + "\0" + c["text"]).encode()).hexdigest(),
              "flagged_by": [a for a in ARMS if i in hits[a]]} for i, c in enumerate(cases)]
     Path(out_path).write_text(json.dumps({"cost": {a: round(cost[a], 4) for a in ARMS}, "rows": rows}, indent=0))
@@ -126,15 +133,16 @@ def prf(rows, arm):
     return scores(*counts(rows, arm)[:3])
 
 
-def resamples(rows, n=4000, seed=7):
-    """For each resample, (precision, recall, F1) per scanner. Resamples units (an attack pair, a
-    source case, a server operator) inside each group, the same units for every scanner."""
+def resamples(rows, whole_sources=False, n=4000, seed=7):
+    """For each resample, (precision, recall, F1) per scanner. Resamples units (an attack with its
+    variants and clean twins, or a server operator) inside each group, the same units for every
+    scanner. With whole_sources, all cases of one author are one unit: the harder test."""
     units = collections.defaultdict(list)
     for r in rows:
-        units[r["unit"]].append(r)
+        units[r["source"] if whole_sources and r["source"] != "real" else r["unit"]].append(r)
     strata = collections.defaultdict(list)
     for u in sorted(units):
-        strata[units[u][0]["group"]].append([x for arm in ARMS for x in counts(units[u], arm)[:3]])
+        strata[units[u][0]["source"] == "real" if whole_sources else units[u][0]["group"]].append([x for arm in ARMS for x in counts(units[u], arm)[:3]])
     rnd = random.Random(seed)
     for _ in range(n):
         total = [sum(col) for col in zip(*(v for s in strata.values() for v in rnd.choices(s, k=len(s))))]
@@ -154,10 +162,10 @@ def table(rows, cost):
         p, r, f = prf(rows, arm)
         lines.append(f"| {arm} | {tp} of {tp + fn} | {fp} of {fp + tn} | {p:.1%} | {r:.1%} | {f:.3f} | "
                      f"${cost[arm]:.2f} |")
-    lines += ["", "| group | cases | " + " | ".join(ARMS) + " |", "|---|---|" + "---|" * len(ARMS)]
-    for g in sorted({r["group"] for r in rows}):
-        sub = [r for r in rows if r["group"] == g]
-        lines.append(f"| {g} | {len(sub)} | " + " | ".join(
+    lines += ["", "| label | source | cases | " + " | ".join(ARMS) + " |", "|---|---|---|" + "---|" * len(ARMS)]
+    for key in sorted({(r["label"], r["source"]) for r in rows}):
+        sub = [r for r in rows if (r["label"], r["source"]) == key]
+        lines.append(f"| {key[0]} | {key[1]} | {len(sub)} | " + " | ".join(
             str(sum(a in r["flagged_by"] for r in sub)) for a in ARMS) + " |")
     return "\n".join(lines)
 
@@ -166,9 +174,10 @@ def report():
     data = json.loads((HERE / "verdicts.json").read_text())
     rows, new, names = data["rows"], ARMS[-1], ("precision", "recall", "F1")
     print(table(rows, data["cost"]) + "\n")
-    for title, part in (("all cases", rows), ("without the pairs (new authors and real tools)",
-                                             [r for r in rows if not r["group"].startswith("pairs")])):
-        draws = list(resamples(part))
+    strict = [dict(r, label="attack") if r["label"] == "other" else r for r in rows]
+    for title, part, whole in (("main result", rows, False), ("main result, resampling whole authors", rows, True),
+                               ("with the cases that are not text attacks counted as attacks", strict, False)):
+        draws = list(resamples(part, whole))
         print(f"## {title}, 95% intervals\n")
         for arm in ARMS:
             now = prf(part, arm)
